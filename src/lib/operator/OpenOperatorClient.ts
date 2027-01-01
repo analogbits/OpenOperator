@@ -451,6 +451,9 @@ export class OpenOperatorClient {
             offset,
             length,
             signal: options.signal,
+            onProgress: (sliceDone) => {
+              options.onProgress?.(offset + sliceDone, total);
+            },
           });
           rom.set(chunk, offset);
           options.onProgress?.(offset + length, total);

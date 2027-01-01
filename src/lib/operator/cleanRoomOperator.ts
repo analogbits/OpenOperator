@@ -72,6 +72,7 @@ interface SerialPortLike {
   readable: ReadableStream<Uint8Array> | null;
   writable: WritableStream<Uint8Array> | null;
   getInfo?: () => { usbVendorId?: number; usbProductId?: number };
+  setSignals?: (signals: { dataTerminalReady?: boolean; requestToSend?: boolean }) => Promise<void>;
   open(opts: { baudRate: number; bufferSize: number }): Promise<void>;
   close(): Promise<void>;
 }
@@ -93,6 +94,14 @@ const USB_READ_SIZE = 65536;
 const STALE_QUIET_MS = 300;
 const CRC_BASE_MS = 5000;
 const CRC_MS_PER_KIB = 10;
+/**
+ * macOS XNU `/dev/cu.usbmodem*` (`AppleUSBACMData`) drops incoming CDC packets when
+ * an unthrottled device burst exceeds the kernel TTY clist ring buffer (~8 KiB)
+ * before Chromium's Mojo serial pipe drains it. Pacing Web Serial reads into
+ * 4 KiB slices (5,120 B total on wire including READY + DONE) prevents kernel
+ * TTY overruns completely while WebUSB uses full-speed hardware-NAK bulk transfers.
+ */
+const WEB_SERIAL_MAX_SLICE_BYTES = 4096;
 
 const activeSerialTransports = new WeakMap<object, WebSerialByteTransport>();
 const activeUsbTransports = new WeakMap<object, WebUSBByteTransport>();
@@ -409,14 +418,16 @@ class WebUSBByteTransport implements ByteTransport {
 export class CleanRoomOperator {
   private readonly transport: ByteTransport;
   private readonly stream: ByteStream;
+  private readonly maxReadSliceBytes: number;
   private requestId = 0;
   private stale = true;
   private chain: Promise<unknown> = Promise.resolve();
   private closed = false;
 
-  constructor(transport: ByteTransport) {
+  constructor(transport: ByteTransport, options: { maxReadSliceBytes?: number } = {}) {
     this.transport = transport;
     this.stream = new ByteStream(transport);
+    this.maxReadSliceBytes = options.maxReadSliceBytes ?? 0;
   }
 
   static async requestUsbDevice(): Promise<CleanRoomOperator> {
@@ -457,7 +468,10 @@ export class CleanRoomOperator {
         }
       }
     }
-    return new CleanRoomOperator(new WebSerialByteTransport(port));
+    await port.setSignals?.({ dataTerminalReady: true, requestToSend: true }).catch(() => {});
+    return new CleanRoomOperator(new WebSerialByteTransport(port), {
+      maxReadSliceBytes: WEB_SERIAL_MAX_SLICE_BYTES,
+    });
   }
 
   static async requestPort(): Promise<CleanRoomOperator> {
@@ -762,21 +776,68 @@ export class CleanRoomOperator {
     const args = new Uint8Array(8);
     writeU32LE(args, 0, offset);
     writeU32LE(args, 4, length);
-    const { data, got } = await this.run({
-      op,
-      saveChip: cart.saveChip,
-      romSize: cart.romSize,
-      saveSize: cart.saveSize,
-      data: args,
-      expect: crc ? 4 : length,
-      ...(crc ? { doneTimeoutMs: CRC_BASE_MS + Math.ceil((offset + length) / 1024) * CRC_MS_PER_KIB } : {}),
-      skipWaitMs: Math.ceil(offset / 1024) * CRC_MS_PER_KIB,
-      onProgress,
-    });
+
+    const execRange = async () =>
+      this.run({
+        op,
+        saveChip: cart.saveChip,
+        romSize: cart.romSize,
+        saveSize: cart.saveSize,
+        data: args,
+        expect: crc ? 4 : length,
+        ...(crc ? { doneTimeoutMs: CRC_BASE_MS + Math.ceil((offset + length) / 1024) * CRC_MS_PER_KIB } : {}),
+        skipWaitMs: Math.ceil(offset / 1024) * CRC_MS_PER_KIB,
+        onProgress,
+      });
+
+    let res: { data: Uint8Array; got: number };
+    if (this.maxReadSliceBytes > 0 && READ_ONLY_OPS.has(op)) {
+      let attempt = 0;
+      for (;;) {
+        try {
+          res = await execRange();
+          break;
+        } catch (err) {
+          attempt++;
+          const retryable =
+            err instanceof ProtocolError && (err.code === 'timeout' || err.code === 'protocol' || err.lost);
+          if (!retryable || attempt > 2) throw err;
+          await this.enqueue(async () => {
+            await this.abort().catch(() => {});
+            await this.stream.drain(STALE_QUIET_MS);
+            this.stale = false;
+          });
+        }
+      }
+    } else {
+      res = await execRange();
+    }
+
+    const { data, got } = res;
     if (got < (crc ? 4 : length)) {
       throw new ProtocolError(`${opName(op)}: short stream`, { code: 'protocol', op });
     }
     return crc ? readU32LE(data, 0) : data;
+  }
+
+  private async slicedRangeRead(
+    op: number,
+    cart: Cartridge,
+    offset: number,
+    length: number,
+    onProgress?: ProgressCallback
+  ): Promise<Uint8Array> {
+    if (this.maxReadSliceBytes <= 0 || length <= this.maxReadSliceBytes) {
+      return (await this.range(op, cart, offset, length, false, onProgress)) as Uint8Array;
+    }
+    const out = new Uint8Array(length);
+    for (let done = 0; done < length; done += this.maxReadSliceBytes) {
+      const sliceLen = Math.min(this.maxReadSliceBytes, length - done);
+      const chunk = (await this.range(op, cart, offset + done, sliceLen, false)) as Uint8Array;
+      out.set(chunk, done);
+      onProgress?.(done + sliceLen, length);
+    }
+    return out;
   }
 
   async readRom(
@@ -785,7 +846,7 @@ export class CleanRoomOperator {
   ): Promise<Uint8Array> {
     const offset = options.offset ?? 0;
     const length = options.length ?? cart.romSize - offset;
-    return (await this.range(Op.ROM_READ, cart, offset, length, false, options.onProgress)) as Uint8Array;
+    return this.slicedRangeRead(Op.ROM_READ, cart, offset, length, options.onProgress);
   }
 
   async romCrc32(cart: Cartridge, options: { offset?: number; length?: number } = {}): Promise<number> {
@@ -800,11 +861,11 @@ export class CleanRoomOperator {
   ): Promise<Uint8Array> {
     const offset = options.offset ?? 0;
     if (options.length !== undefined) {
-      return (await this.range(Op.SAVE_READ, cart, offset, options.length, false, options.onProgress)) as Uint8Array;
+      return this.slicedRangeRead(Op.SAVE_READ, cart, offset, options.length, options.onProgress);
     }
     const size = cart.saveSize;
     const aligned = Math.ceil(size / ALIGN) * ALIGN;
-    const data = (await this.range(Op.SAVE_READ, cart, offset, aligned - offset, false, options.onProgress)) as Uint8Array;
+    const data = await this.slicedRangeRead(Op.SAVE_READ, cart, offset, aligned - offset, options.onProgress);
     return data.subarray(0, Math.max(0, size - offset));
   }
 

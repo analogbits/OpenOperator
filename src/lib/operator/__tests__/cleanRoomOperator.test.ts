@@ -195,3 +195,48 @@ test('CleanRoomOperator.openSerialPort reuses or closes previously opened Serial
   await op1.close();
   await op2.close();
 });
+
+test('CleanRoomOperator slices Web Serial SAVE_READ / ROM_READ into 4 KiB bursts to prevent macOS TTY overruns', async () => {
+  const t = new FakeByteTransport();
+  const fullSave = new Uint8Array(32768);
+  for (let i = 0; i < fullSave.length; i++) fullSave[i] = (i * 17 + 3) & 0xff;
+
+  const requestedLengths: number[] = [];
+  t.onWrite = (cmd) => {
+    const op = cmd[0];
+    if (op !== Op.SAVE_READ) return;
+    const reqId = cmd[0x3b];
+    const offset = (cmd[0x0a] | (cmd[0x0b] << 8) | (cmd[0x0c] << 16) | (cmd[0x0d] << 24)) >>> 0;
+    const length = (cmd[0x0e] | (cmd[0x0f] << 8) | (cmd[0x10] << 16) | (cmd[0x11] << 24)) >>> 0;
+    requestedLengths.push(length);
+
+    t.push(makeReply(0x00, op, Status.OK, reqId));
+    for (let pos = 0; pos < length; pos += PKT_SIZE) {
+      t.push(fullSave.subarray(offset + pos, offset + pos + PKT_SIZE));
+    }
+    t.push(makeReply(0x01, op, Status.OK, reqId));
+  };
+
+  const op = new CleanRoomOperator(t, { maxReadSliceBytes: 4096 });
+  const got = await op.readSave({
+    raw: new Uint8Array(PKT_SIZE),
+    platform: 0x20,
+    typeByte: 0x20,
+    flashcart: false,
+    counterfeit: false,
+    headerValid: true,
+    checksumValid: true,
+    romSize: 1048576,
+    saveSize: 32768,
+    saveChipType: 0x10,
+    saveChip: 0x01,
+    revision: 0,
+    region: 0,
+    headerBytes: new Uint8Array(7),
+  });
+
+  assert.equal(requestedLengths.length, 8);
+  assert.ok(requestedLengths.every((len) => len === 4096));
+  assert.deepEqual(got, fullSave);
+  await op.close();
+});
