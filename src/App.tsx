@@ -69,6 +69,11 @@ const isBrowserUnsupported =
   !('usb' in navigator) &&
   !('serial' in navigator);
 
+const isIosDevice =
+  typeof navigator !== 'undefined' &&
+  (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
 export default function App() {
   const desktopBridge = getDesktopBridge();
   const isDesktop = Boolean(desktopBridge);
@@ -1460,11 +1465,25 @@ export default function App() {
 
       {isBrowserUnsupported && (
         <div className="banner warn">
-          <span>
-            This browser does not support Web Serial or WebUSB for physical GB Operator hardware (e.g. Safari or iOS). Use{' '}
-            <strong>Google Chrome / Edge / Brave</strong> on desktop for USB hardware, or use{' '}
-            <strong>Play In App (mGBA) → Open ROM</strong> / <strong>Simulate</strong> right here.
-          </span>
+          {isIosDevice ? (
+            <span>
+              <strong>iPhone / iPad USB Limitation:</strong> Apple requires <strong>all</strong> iOS
+              browsers (Safari, Chrome, Edge, Brave, Firefox) to use WebKit, which blocks direct
+              USB-C access to the GB Operator — switching browsers on iPhone will not unlock direct
+              cartridge read/write. Play local ROMs + <code>.sav</code> files via{' '}
+              <strong>Play In App (mGBA) → Open ROM</strong> and tap <strong>Share .sav</strong>{' '}
+              (iCloud Drive / Files) to write saves back to your cart on Mac, PC, or Android. See{' '}
+              <strong>Help</strong> for details.
+            </span>
+          ) : (
+            <span>
+              <strong>Desktop Browser USB Limitation:</strong> This browser (e.g. Safari or Firefox)
+              does not support WebUSB or Web Serial for physical GB Operator hardware. Use{' '}
+              <strong>Google Chrome / Edge / Brave</strong> on macOS, Windows, Linux, or Android for
+              direct USB access, launch the <strong>OpenOperator Desktop App</strong>, or use{' '}
+              <strong>Open ROM</strong> / <strong>Simulate</strong> here.
+            </span>
+          )}
         </div>
       )}
 

@@ -1,4 +1,4 @@
-import { BookOpen, Cpu, Gamepad2, HardDrive, ShieldCheck, Smartphone, Wrench } from 'lucide-react';
+import { AlertTriangle, BookOpen, Cpu, Gamepad2, HardDrive, ShieldCheck, Smartphone, Wrench } from 'lucide-react';
 
 export function HelpPanel() {
   return (
@@ -18,6 +18,85 @@ export function HelpPanel() {
           and embedded <strong>mGBA</strong>. You can use it with real cartridges, play local ROM
           files with no hardware connected, or test everything in <strong>Simulate</strong> mode.
         </p>
+      </section>
+
+      <section className="card">
+        <div className="card-header">
+          <div className="row">
+            <h2 className="card-title">
+              <AlertTriangle size={16} style={{ color: 'var(--warn, #fbbf24)' }} />
+              Platform Support, Known Limitations &amp; Current Gaps
+            </h2>
+          </div>
+        </div>
+        <div className="setting-group">
+          <div className="setting-row">
+            <div className="setting-meta">
+              <span className="setting-label">1. iOS / iPadOS Browser Sandbox (No Direct USB-C Cart Access)</span>
+              <span className="setting-desc">
+                No browser on iPhone or iPad (including Chrome, Edge, Brave, or Firefox) can read or
+                write a plugged-in GB Operator directly due to Apple&apos;s OS-wide WebKit mandate.
+                Direct mobile-to-cartridge USB-C requires either <strong>Android (Chrome / Edge / Brave via WebUSB)</strong>{' '}
+                or syncing your exported <code className="mono">.sav</code> via iCloud Drive / Files
+                to a Mac or PC.
+              </span>
+            </div>
+          </div>
+          <div className="setting-row">
+            <div className="setting-meta">
+              <span className="setting-label">2. Desktop Safari &amp; Firefox (Local Play Only, No WebUSB / Web Serial)</span>
+              <span className="setting-desc">
+                Safari and Firefox on macOS/Windows/Linux do not implement WebUSB or Web Serial. Use{' '}
+                <strong>Chrome, Edge, Brave, or Arc</strong> in the browser, or run the standalone{' '}
+                <strong>OpenOperator Desktop App</strong>.
+              </span>
+            </div>
+          </div>
+          <div className="setting-row">
+            <div className="setting-meta">
+              <span className="setting-label">3. Single-App Exclusive USB Access</span>
+              <span className="setting-desc">
+                Only one app or browser tab can claim the GB Operator at a time. Close{' '}
+                <strong>Epilogue Playback</strong>, <strong>OpenOperator Desktop</strong>, or other
+                open tabs before connecting.
+              </span>
+            </div>
+          </div>
+          <div className="setting-row">
+            <div className="setting-meta">
+              <span className="setting-label">4. Flashcart ROM Flashing (ROM Writing Not in Protocol v1)</span>
+              <span className="setting-desc">
+                The Operator SDK protocol v1 supports reading ROMs, reading/writing cartridge saves (
+                <code className="mono">.sav</code>), RTC, Pocket Camera, Rumble, and Sensors, but
+                intentionally omits raw flashcart <code className="mono">ROM_WRITE</code>. To flash a
+                new game ROM onto a rewritable flashcart, use <strong>Epilogue Playback</strong> or{' '}
+                <strong>FlashGBX</strong> (see the <strong>Flasher</strong> tab).
+              </span>
+            </div>
+          </div>
+          <div className="setting-row">
+            <div className="setting-meta">
+              <span className="setting-label">5. Reproduction RTC Writes &amp; Regional Gen 2 Clock Patching</span>
+              <span className="setting-desc">
+                Hardware <code className="mono">RTC_WRITE</code> is blocked on counterfeit/bootleg
+                carts (supported on OEM MBC3 carts and opt-in real-RTC flashcarts like BennVenn
+                MBC3000). Automatic zero-passcode Pokégear clock patching supports{' '}
+                <strong>English</strong> Pokémon Gold, Silver, and Crystal; non-English regional
+                save layouts (JP/KOR) are safely skipped so SRAM is never corrupted.
+              </span>
+            </div>
+          </div>
+          <div className="setting-row">
+            <div className="setting-meta">
+              <span className="setting-label">6. Automated Background Folder Sync (Desktop Only)</span>
+              <span className="setting-desc">
+                One-click <strong>Sync to/from iCloud</strong> and <strong>Sync to/from Pocket SD</strong>{' '}
+                require native filesystem access in the <strong>Desktop App</strong>. Web and mobile
+                sessions use <strong>Share .sav / Export .sav / Load .sav</strong> instead.
+              </span>
+            </div>
+          </div>
+        </div>
       </section>
 
       <div className="grid-2">
@@ -165,17 +244,99 @@ export function HelpPanel() {
           </div>
           <div className="setting-row">
             <div className="setting-meta">
-              <span className="setting-label">iPhone / iPad (iOS Share Sheet → iCloud / Playback → Cart)</span>
+              <span className="setting-label">iPhone / iPad (Why Other iOS Browsers Can&apos;t Access USB-C)</span>
               <span className="setting-desc">
-                Apple blocks WebUSB in all iOS browsers, and Epilogue&apos;s iOS <strong>Retrace</strong>{' '}
-                app is built for cartridge verification/pricing rather than third-party{' '}
-                <code className="mono">.sav</code> flashing. On iPhone, tap{' '}
-                <strong>Open ROM</strong> (you can pick ROM + <code className="mono">.sav</code>{' '}
-                together), save in-game, and tap <strong>Share .sav</strong> in the handheld bar to
-                send a clean standard-size <code className="mono">32,768 B .sav</code> directly to{' '}
-                <strong>iCloud Drive → RetroArch → saves</strong> (or Files / AirDrop), then click{' '}
-                <strong>Sync from iCloud</strong> or <strong>Write Save to Cart</strong> on your
-                Mac/PC OpenOperator (or Epilogue Playback) to write it straight to the cartridge.
+                Apple forces <strong>every</strong> browser on iOS/iPadOS (Safari, Chrome, Edge,
+                Brave, Firefox) to run on WebKit, which strips out WebUSB and Web Serial — so
+                switching browsers on iPhone cannot unlock direct USB-C cartridge read/write.
+                (Native apps like Epilogue&apos;s <strong>Retrace</strong> use an iOS USB Ethernet{' '}
+                <code className="mono">CDC-ECM</code> interface for authenticity/pricing checks, not
+                browser APIs or third-party <code className="mono">.sav</code> flashing.) On iPhone,
+                use <strong>Safari → Share → Add to Home Screen</strong>, tap{' '}
+                <strong>Open ROM</strong> (pick ROM + <code className="mono">.sav</code> together),
+                and tap <strong>Share .sav</strong> to save a clean{' '}
+                <code className="mono">32,768 B .sav</code> to{' '}
+                <strong>iCloud Drive → RetroArch → saves</strong>, then click{' '}
+                <strong>Sync from iCloud</strong> or <strong>Write Save to Cart</strong> on Mac/PC/Android.
+              </span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="card-header">
+          <div className="row">
+            <h2 className="card-title">
+              <AlertTriangle size={16} style={{ color: 'var(--warn, #fbbf24)' }} />
+              Platform Support, Known Limitations &amp; Current Gaps
+            </h2>
+          </div>
+        </div>
+        <div className="setting-group">
+          <div className="setting-row">
+            <div className="setting-meta">
+              <span className="setting-label">1. iOS / iPadOS Browser Sandbox (No Direct USB-C Cart Access)</span>
+              <span className="setting-desc">
+                No browser on iPhone or iPad (including Chrome, Edge, Brave, or Firefox) can read or
+                write a plugged-in GB Operator directly due to Apple&apos;s OS-wide WebKit mandate.
+                Direct mobile-to-cartridge USB-C requires either <strong>Android (Chrome / Edge / Brave via WebUSB)</strong>{' '}
+                or syncing your exported <code className="mono">.sav</code> via iCloud Drive / Files
+                to a Mac or PC.
+              </span>
+            </div>
+          </div>
+          <div className="setting-row">
+            <div className="setting-meta">
+              <span className="setting-label">2. Desktop Safari &amp; Firefox (Local Play Only, No WebUSB / Web Serial)</span>
+              <span className="setting-desc">
+                Safari and Firefox on macOS/Windows/Linux do not implement WebUSB or Web Serial. Use{' '}
+                <strong>Chrome, Edge, Brave, or Arc</strong> in the browser, or run the standalone{' '}
+                <strong>OpenOperator Desktop App</strong>.
+              </span>
+            </div>
+          </div>
+          <div className="setting-row">
+            <div className="setting-meta">
+              <span className="setting-label">3. Single-App Exclusive USB Access</span>
+              <span className="setting-desc">
+                Only one app or browser tab can claim the GB Operator at a time. Close{' '}
+                <strong>Epilogue Playback</strong>, <strong>OpenOperator Desktop</strong>, or other
+                open tabs before connecting.
+              </span>
+            </div>
+          </div>
+          <div className="setting-row">
+            <div className="setting-meta">
+              <span className="setting-label">4. Flashcart ROM Flashing (ROM Writing Not in Protocol v1)</span>
+              <span className="setting-desc">
+                The Operator SDK protocol v1 supports reading ROMs, reading/writing cartridge saves (
+                <code className="mono">.sav</code>), RTC, Pocket Camera, Rumble, and Sensors, but
+                intentionally omits raw flashcart <code className="mono">ROM_WRITE</code>. To flash a
+                new game ROM onto a rewritable flashcart, use <strong>Epilogue Playback</strong> or{' '}
+                <strong>FlashGBX</strong> (see the <strong>Flasher</strong> tab).
+              </span>
+            </div>
+          </div>
+          <div className="setting-row">
+            <div className="setting-meta">
+              <span className="setting-label">5. Reproduction RTC Writes &amp; Regional Gen 2 Clock Patching</span>
+              <span className="setting-desc">
+                Hardware <code className="mono">RTC_WRITE</code> is blocked on counterfeit/bootleg
+                carts (supported on OEM MBC3 carts and opt-in real-RTC flashcarts like BennVenn
+                MBC3000). Automatic zero-passcode Pokégear clock patching supports{' '}
+                <strong>English</strong> Pokémon Gold, Silver, and Crystal; non-English regional
+                save layouts (JP/KOR) are safely skipped so SRAM is never corrupted.
+              </span>
+            </div>
+          </div>
+          <div className="setting-row">
+            <div className="setting-meta">
+              <span className="setting-label">6. Automated Background Folder Sync (Desktop Only)</span>
+              <span className="setting-desc">
+                One-click <strong>Sync to/from iCloud</strong> and <strong>Sync to/from Pocket SD</strong>{' '}
+                require native filesystem access in the <strong>Desktop App</strong>. Web and mobile
+                sessions use <strong>Share .sav / Export .sav / Load .sav</strong> instead.
               </span>
             </div>
           </div>

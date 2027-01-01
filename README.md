@@ -3,9 +3,10 @@
 An open-source, **offline-first** replacement for Epilogue Playback built on the **Epilogue Operator SDK (`@epilogue/opsdk`)** — **no accounts, no telemetry, no cloud dependencies**.
 
 - **Web App (zero install):** [https://analogbits.github.io/OpenOperator/](https://analogbits.github.io/OpenOperator/)
-  - Real GB Operator hardware via **WebUSB / Web Serial** in **Chrome, Edge, Brave, and Arc**
+  - Real GB Operator hardware via **WebUSB** (recommended, full bulk speed) & **Web Serial** (4 KiB burst-paced) in **Chrome, Edge, Brave, and Arc** on **macOS, Windows, Linux, and Android (USB-C WebUSB)**
+  - **Mobile Handheld Mode (`100dvh`):** Screen pinned at top, thumb-slide cross D-Pad & thumb-roll B/A controls at bottom, plus **`Write to Cart`** (Android USB-C) and **`Share .sav`** (iOS/Android Share Sheet)
   - **Embedded mGBA (WebAssembly)** powered by COOP/COEP via `coi-serviceworker.js`
-  - **Demo / Simulate Mode** works in any browser (including Safari, Firefox, and mobile)
+  - **Local ROMs & Simulate Mode** work offline in any modern browser (including Safari, Firefox, and iPhone/iPad)
 - **Full User Guide:** See [HELP.md](HELP.md) (also built right into the app's **Help** tab).
 - **Desktop Apps (macOS / Windows / Linux):**
   - Built automatically by GitHub Actions (**Actions → Build Desktop Apps**):
@@ -61,8 +62,8 @@ An open-source, **offline-first** replacement for Epilogue Playback built on the
 npm install
 npm run dev                  # Start local web dev server (http://127.0.0.1:5173)
 npm run typecheck            # TypeScript check
-npm test                     # Run all 32 unit tests
-npm run build                # Build web bundle (dist/)
+npm test                     # Run all 37 unit tests
+npm run build                # Build web bundle (dist/) + clean-room Electron bridge
 npm run preview              # Preview production web build locally
 ```
 
@@ -75,11 +76,41 @@ npm run electron:build:win   # Windows NSIS .exe + portable .exe
 npm run electron:build:linux # Linux .AppImage + .deb
 ```
 
-> **Note on `vendor/opsdk`:** The upstream `@epilogue/opsdk` runtime is excluded via `.gitignore` (check its upstream license before redistributing). Place it at `vendor/opsdk` locally for native Electron USB serial (`openNodeSerial`); WebUSB/Web Serial works directly without it.
+> **Note on `vendor/opsdk`:** The upstream `@epilogue/opsdk` runtime is excluded via `.gitignore`. When `vendor/opsdk` is absent (such as on public clones and GitHub Actions CI builds), OpenOperator Desktop automatically uses its built-in MIT clean-room serial/WebUSB protocol implementation (`src/lib/operator/cleanRoomOperator.ts` + `nodeCleanRoom.ts`).
 
 ---
 
-## Browser & USB Permissions
+## Platform Compatibility, Known Limitations & Gaps
+
+| Platform / Environment | Play Local ROMs & Simulate | Direct USB GB Operator Read & `.sav` Write-Back | Notes |
+| :--- | :---: | :---: | :--- |
+| **Desktop App** (macOS / Windows / Linux) | Yes | **Yes** | Native USB serial + automated iCloud / RetroArch / Analogue Pocket SD sync |
+| **Desktop Browser — Chrome / Edge / Brave / Arc** | Yes | **Yes** | **WebUSB** (recommended, full bulk speed on Interface 5) & **Web Serial** (4 KiB burst-paced) |
+| **Android — Chrome / Edge / Brave (USB-C OTG)** | Yes | **Yes (WebUSB)** | Plug GB Operator directly into Android USB-C → `Connect (WebUSB)` → `Write to Cart` |
+| **Desktop Browser — Safari / Firefox** | Yes | **No** | Safari & Firefox do not implement WebUSB or Web Serial |
+| **iPhone / iPad (iOS / iPadOS — *All* Browsers)** | Yes | **No (Apple OS limit)** | Use **`Share .sav`** → iCloud Drive (`RetroArch/saves`) / Files → write back on Mac/PC/Android |
+
+### Important Advisories & Current Gaps
+
+1. **iPhone / iPad (Why Chrome, Edge, or Brave on iOS still cannot talk to the USB-C GB Operator):**
+   - Apple requires **every** browser on iOS and iPadOS (Safari, Chrome, Edge, Brave, Opera, Firefox) to use Apple's **WebKit** engine rather than real Chromium/Gecko, and WebKit omits both `WebUSB` and `Web Serial`. Switching browsers on iPhone will **not** unlock direct USB-C cartridge access.
+   - Native iOS apps like Epilogue's **Retrace** communicate with the GB Operator over an OS-mounted USB Ethernet (`CDC-ECM`) interface rather than browser APIs, and Retrace currently focuses on cartridge authentication/collection pricing rather than third-party `.sav` writing.
+   - **Recommended iPhone workflow:** Install the web app via **Safari → Share → Add to Home Screen** for a full-screen handheld experience, open your ROM + `.sav` together via **`Open ROM`**, and tap **`Share .sav`** to save a clean hardware-standard `.sav` (`32,768 B` for GB/GBC) to **iCloud Drive → RetroArch → saves**, then click **`Sync from iCloud`** (or **`Write Save to Cart`**) in OpenOperator Desktop (or Epilogue Playback) to flash it onto the physical cartridge.
+2. **Android Browser Choice (WebUSB Supported, No Web Serial):**
+   - Android Chromium (**Chrome, Edge, Brave**) supports **WebUSB** over USB-C OTG (direct cartridge dump, play, and `.sav` write-back with no computer needed), but does not expose desktop Web Serial. Firefox on Android does not support WebUSB.
+3. **Single-Application USB Exclusivity:**
+   - Only one process or browser tab can claim the GB Operator at a time. Close **Epilogue Playback**, **OpenOperator Desktop**, and other tabs using the Operator before connecting.
+4. **Flashcart ROM Flashing (`ROM_WRITE`) Not in Protocol v1:**
+   - Operator SDK protocol v1 exposes ROM dumping, save reading/writing (`SAVE_READ` / `SAVE_WRITE`), hardware RTC, Game Boy Camera, Rumble, and Sensors, but intentionally does **not** expose raw flashcart `ROM_WRITE`. Flashing a new game ROM onto a rewritable flashcart still requires **Epilogue Playback** or **FlashGBX** (helper commands are provided in the **Flasher** tab).
+5. **Hardware RTC Writing & Regional Pokémon Gen 2 Clock Patching:**
+   - `RTC_WRITE` is blocked on counterfeit/bootleg cartridges to prevent bus corruption; it is supported on genuine MBC3 cartridges and opt-in real-RTC flashcarts (e.g., **BennVenn MBC3000** via *Allow RTC sync on flashcart*).
+   - Zero-passcode automatic Pokégear clock patching (`0x2044..0x2047`) currently targets **English** Pokémon Gold, Silver, and Crystal saves; non-English layouts (JP/KOR) use different SRAM offsets and are safely skipped so save data is never corrupted (the manual reset password calculator remains available).
+6. **Automated Folder Sync (Desktop vs. Web/Mobile):**
+   - Direct background folder sync (`Sync to/from iCloud`, `Sync to/from Pocket SD`) requires native filesystem access in the **Desktop App**. Browser and mobile builds use **`Share .sav`**, **`Export .sav`**, **`Load .sav`**, and **`Choose Local Folder`** instead.
+
+---
+
+## Browser & OS USB Permissions
 
 - **macOS:** Close Epilogue Playback before connecting. No extra drivers needed.
 - **Linux:** Add your user to `dialout` for serial access, or add a udev rule for vendor ID `0x16d0` for WebUSB.

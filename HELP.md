@@ -76,13 +76,25 @@ Welcome to **OpenOperator**, an offline-first companion app for the **Epilogue G
   1. Plug your Epilogue GB Operator directly into your Android phone/tablet via USB-C and open **[https://analogbits.github.io/OpenOperator/](https://analogbits.github.io/OpenOperator/)** in **Chrome / Edge / Brave**.
   2. Tap **`Connect (WebUSB)`** (or **`Link Reader`** right inside the handheld bar if you started from a local ROM).
   3. Tap **`Write to Cart`** (`Sync Save`) to flash your `.sav` straight back onto the physical cartridge with mandatory pre-write backup and read-back verification.
-- **iPhone / iPad (iOS Share Sheet → iCloud / Epilogue Playback → Cart):**
-  - Apple blocks WebUSB/Web Serial in all iOS browsers, and Epilogue's iOS **Retrace** app is built for cartridge verification/pricing rather than third-party `.sav` flashing.
-  - Tap **`Open ROM`** (you can pick your `.gb`/`.gbc`/`.gba` ROM and `.sav` file together), save inside the game, and tap **`Share .sav`** in the handheld bar to send a clean standard-size `.sav` (`32,768 B` for GB/GBC, no emulator RTC trailer) directly to **iCloud Drive → RetroArch → saves** (or Files / AirDrop), then click **`Sync from iCloud`** or **`Write Save to Cart`** in OpenOperator Desktop (or Epilogue Playback) to flash it straight onto the cartridge.
+- **iPhone / iPad (Why Switching Browsers Won't Unlock USB-C + Share Sheet Workflow):**
+  - Apple requires **every** browser on iOS/iPadOS (Safari, Chrome, Edge, Brave, Firefox) to use Apple's **WebKit** engine, which strips out both `WebUSB` and `Web Serial` — so installing Chrome or Edge on iPhone **cannot** unlock direct USB-C cartridge access.
+  - Native iOS apps like Epilogue's **Retrace** talk to the GB Operator over an OS-mounted USB Ethernet (`CDC-ECM`) interface rather than browser APIs, and Retrace is built for cartridge verification/pricing rather than third-party `.sav` flashing.
+  - **Recommended iPhone setup:** Use **Safari → Share → Add to Home Screen** for full-screen handheld play, tap **`Open ROM`** (pick your `.gb`/`.gbc`/`.gba` ROM and `.sav` file together), save inside the game, and tap **`Share .sav`** in the handheld bar to send a clean standard-size `.sav` (`32,768 B` for GB/GBC, no emulator RTC trailer) directly to **iCloud Drive → RetroArch → saves** (or Files / AirDrop), then click **`Sync from iCloud`** or **`Write Save to Cart`** in OpenOperator Desktop (or Epilogue Playback) to flash it straight onto the cartridge.
 
 ---
 
-## 7. Troubleshooting
+## 7. Known Limitations & Gaps
+
+1. **No Direct Browser-to-USB on iOS / iPadOS:** Blocked OS-wide by Apple's WebKit requirement across all iPhone/iPad browsers. Use **Android (Chrome/Edge/Brave over USB-C WebUSB)** for direct phone-to-cartridge writes, or sync `.sav` via iCloud Drive / Files to Mac or PC.
+2. **No WebUSB / Web Serial in Desktop Safari or Firefox:** Use **Chrome, Edge, Brave, or Arc** for browser hardware access, or run the standalone **OpenOperator Desktop App**.
+3. **Exclusive USB Device Claim:** Only one app or tab can hold the GB Operator at once (close Epilogue Playback / OpenOperator Desktop / other tabs first).
+4. **No Flashcart `ROM_WRITE` in Protocol v1:** The Operator SDK v1 protocol supports reading ROMs and reading/writing `.sav` + RTC, but does not expose raw flashcart ROM flashing. Use **Epilogue Playback** or **FlashGBX** to write new ROMs onto rewritable flashcarts.
+5. **Counterfeit RTC Block & Regional Gen 2 Offsets:** Hardware `RTC_WRITE` is blocked on bootleg/repro carts (works on OEM MBC3 and opt-in real-RTC flashcarts like BennVenn MBC3000). Automatic Pokégear clock patching supports **English** Gold/Silver/Crystal; non-English layouts (JP/KOR) are safely skipped to protect save integrity.
+6. **Automated Background Folder Sync is Desktop-Only:** One-click iCloud / RetroArch / Analogue Pocket SD folder sync requires the Desktop App; web and mobile use **`Share .sav` / `Export .sav` / `Load .sav`**.
+
+---
+
+## 8. Troubleshooting
 
 - **`OpsdkError: serial port closed` / Won't connect:** Close Epilogue Playback, unplug/replug the USB cable, and reconnect. OpenOperator catches hot-unplugs cleanly without spamming errors.
 - **ROM CRC mismatch in Diagnostics:** Check the **What's Wrong & Recommended Next Steps** box. A Pass 1 glitch where Pass 2 matches means the ROM chip is healthy. Persistent diffs across banks indicate dirty contact pins — clean gently with **90%+ isopropyl alcohol** and re-seat firmly.
