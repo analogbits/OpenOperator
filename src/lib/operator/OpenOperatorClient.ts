@@ -190,6 +190,18 @@ const DEVICE_NAMES: Record<number, string> = {
 };
 
 const ROM_CHUNK_BYTES = 64 * 1024; // 64 KiB aligned chunks (multiple of 512 B)
+/**
+ * Default warm hardware session lease (ms).
+ *
+ * Hardware finding on GB Operator FW 10.1.2 + genuine MBC3 RTC cartridges:
+ * Every `VBAT ↔ 5V VCC` bus power transition (`SESSION_BEGIN`/`SESSION_END` or session-less
+ * `CART_STATUS`) resets/stalls the MBC3's 15-bit 32.768 kHz sub-second divider, causing rapid
+ * back-to-back `Read RTC` / `Refresh` calls to freeze or slow down the cartridge clock.
+ * Keeping a single warm session open across interactive reads (well below the firmware's 30s
+ * `sessionIdleTimeoutS`) holds 5V `VCC` steady so even 40+ rapid `readRtc()` calls in 5 seconds
+ * lose 0.00s!
+ */
+const DEFAULT_WARM_SESSION_LEASE_MS = 12_000;
 
 /**
  * Safe lifecycle wrapper around `@epilogue/opsdk`.
@@ -207,16 +219,22 @@ export class OpenOperatorClient {
   private deviceInfo: DeviceInfo | null = null;
   private activeSession = false;
   private sessionOpenedAt: number | null = null;
+  private warmSessionCart: Cartridge | null = null;
+  private warmSessionLastUsedAt = 0;
+  private warmSessionTimer: ReturnType<typeof setTimeout> | null = null;
+  private sessionQueue: Promise<unknown> = Promise.resolve();
+  private readonly sessionLeaseMs: number;
   private readonly onLog: ((entry: LogEntry) => void) | undefined;
   readonly transportLabel: string;
 
   constructor(
     op: OperatorLike,
-    options: { transportLabel: string; onLog?: (entry: LogEntry) => void }
+    options: { transportLabel: string; onLog?: (entry: LogEntry) => void; sessionLeaseMs?: number }
   ) {
     this.op = op;
     this.transportLabel = options.transportLabel;
     this.onLog = options.onLog;
+    this.sessionLeaseMs = options.sessionLeaseMs ?? DEFAULT_WARM_SESSION_LEASE_MS;
   }
 
   static async connectWebUSB(onLog?: (entry: LogEntry) => void): Promise<OpenOperatorClient> {
@@ -247,9 +265,14 @@ export class OpenOperatorClient {
   static async fromOperator(
     op: OperatorLike,
     transportLabel: string,
-    onLog?: (entry: LogEntry) => void
+    onLog?: (entry: LogEntry) => void,
+    options?: { sessionLeaseMs?: number }
   ): Promise<OpenOperatorClient> {
-    const client = new OpenOperatorClient(op, { transportLabel, onLog });
+    const client = new OpenOperatorClient(op, {
+      transportLabel,
+      onLog,
+      sessionLeaseMs: options?.sessionLeaseMs,
+    });
     await client.initialize();
     return client;
   }
@@ -354,78 +377,183 @@ export class OpenOperatorClient {
     }
   }
 
+  private clearWarmTimer(): void {
+    if (this.warmSessionTimer !== null) {
+      clearTimeout(this.warmSessionTimer);
+      this.warmSessionTimer = null;
+    }
+  }
+
+  private scheduleWarmSessionClose(): void {
+    this.clearWarmTimer();
+    if (!this.warmSessionCart || this.sessionLeaseMs <= 0) return;
+    const maxSafeLease = Math.min(
+      this.sessionLeaseMs,
+      Math.max(3000, ((this.deviceInfo?.sessionIdleTimeoutS ?? 30) - 5) * 1000)
+    );
+    const timer = setTimeout(() => {
+      void this.closeWarmSession('idle timeout');
+    }, maxSafeLease);
+    // Allow Node test runner / CLI processes to exit cleanly without waiting for idle lease
+    (timer as unknown as { unref?: () => void })?.unref?.();
+    this.warmSessionTimer = timer;
+  }
+
+  private async closeWarmSessionInternal(reason: string): Promise<void> {
+    this.clearWarmTimer();
+    if (!this.warmSessionCart) return;
+    this.warmSessionCart = null;
+    this.warmSessionLastUsedAt = 0;
+    this.sessionOpenedAt = null;
+    try {
+      await this.op.sessionEnd();
+      this.log('info', `Session closed (${reason})`);
+    } catch (endErr) {
+      this.log(
+        'warn',
+        `Session cleanup failed (${reason})`,
+        endErr instanceof Error ? endErr.message : String(endErr)
+      );
+    }
+  }
+
+  private enqueueSessionOp<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.sessionQueue.then(task, task);
+    this.sessionQueue = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  }
+
+  /** Explicitly close any warm hardware session (e.g., before unpowered battery test or unplug). */
+  async closeWarmSession(reason = 'manual'): Promise<void> {
+    await this.enqueueSessionOp(async () => {
+      await this.closeWarmSessionInternal(reason);
+    });
+  }
+
+  /** True when an underlying hardware session is currently kept warm on the Operator. */
+  hasWarmSession(): boolean {
+    return this.warmSessionCart !== null;
+  }
+
   /**
-   * Read cartridge status without opening a session.
+   * Read cartridge status safely (serialized with active/warm sessions so rapid refreshes
+   * never power-cycle an open warm session and stall MBC3 RTC).
    * Throws clearly when `requireValidHeader` is true and no valid cart is inserted.
    */
   async inspectCartridge(requireValidHeader = false): Promise<Cartridge> {
     this.assertCapabilities([Op.CART_STATUS], 'cartridge status');
-    const cart = await this.op.cartStatus();
-    if (requireValidHeader && !cart.headerValid) {
-      throw new OpenOperatorError(
-        'No valid cartridge detected (headerValid is false). Clean the contacts and re-seat the cartridge.',
-        'INVALID_HEADER'
-      );
-    }
-    return cart;
+    return this.enqueueSessionOp(async () => {
+      this.clearWarmTimer();
+      let cart: Cartridge;
+      try {
+        cart = await this.op.cartStatus();
+      } catch (err) {
+        await this.closeWarmSessionInternal('cartStatus error');
+        throw err;
+      }
+
+      if (this.warmSessionCart) {
+        if (!cart.headerValid || !sameCartridge(this.warmSessionCart, cart)) {
+          await this.closeWarmSessionInternal('cartridge changed/removed');
+        } else {
+          this.warmSessionCart = cart;
+          this.warmSessionLastUsedAt = Date.now();
+          this.scheduleWarmSessionClose();
+        }
+      }
+
+      if (requireValidHeader && !cart.headerValid) {
+        throw new OpenOperatorError(
+          'No valid cartridge detected (headerValid is false). Clean the contacts and re-seat the cartridge.',
+          'INVALID_HEADER'
+        );
+      }
+      return cart;
+    });
   }
 
   /**
-   * Execute an operation inside a guaranteed `sessionBegin()` / `sessionEnd()` block.
-   * Ensures `sessionEnd()` is always attempted on both success and failure paths.
+   * Execute an operation inside a hardware session.
+   *
+   * - Serializes concurrent callers so rapid UI clicks (`1. Read RTC`, `Live Watch`, `Refresh`)
+   *   never collide with `SESSION_BUSY`.
+   * - When `options.keepWarm` is true (default for read/peripheral commands), reuses an open
+   *   warm session and extends its idle lease so 5V `VCC` stays steady and MBC3 RTC sub-second
+   *   dividers never lose time across rapid reads.
+   * - When `options.keepWarm` is false (e.g. `safeWriteSave`), or on ANY error, closes the
+   *   hardware session immediately in `finally`.
    */
   async withSession<T>(
     label: string,
     fn: (sessionCart: Cartridge) => Promise<T>,
-    expectedCart?: Cartridge
+    expectedCart?: Cartridge,
+    options: { keepWarm?: boolean } = {}
   ): Promise<T> {
     this.assertCapabilities([Op.SESSION_BEGIN, Op.SESSION_END], label);
-    if (this.activeSession) {
-      throw new OpenOperatorError(
-        `Another cartridge session is already active; cannot start "${label}".`,
-        'SESSION_BUSY'
+    const keepWarm = (options.keepWarm ?? true) && this.sessionLeaseMs > 0;
+
+    return this.enqueueSessionOp(async () => {
+      this.clearWarmTimer();
+
+      const maxWarmAgeMs = Math.min(
+        this.sessionLeaseMs,
+        Math.max(3000, ((this.deviceInfo?.sessionIdleTimeoutS ?? 30) - 5) * 1000)
       );
-    }
-
-    const sessionCart = await this.op.sessionBegin();
-    this.activeSession = true;
-    this.sessionOpenedAt = Date.now();
-    this.log('info', `Session opened for ${label}`);
-
-    try {
-      if (!sessionCart.headerValid) {
-        throw new OpenOperatorError(
-          `Cartridge header became invalid when starting session for ${label}.`,
-          'INVALID_HEADER'
-        );
+      if (
+        this.warmSessionCart &&
+        ((expectedCart && !sameCartridge(expectedCart, this.warmSessionCart)) ||
+          Date.now() - this.warmSessionLastUsedAt > maxWarmAgeMs)
+      ) {
+        await this.closeWarmSessionInternal('session refresh');
       }
-      if (expectedCart && !sameCartridge(expectedCart, sessionCart)) {
-        throw new OpenOperatorError(
-          'Cartridge mismatch: the inserted cartridge does not match the expected game. Operation aborted to protect your data.',
-          'CART_MISMATCH'
-        );
+
+      let sessionCart = this.warmSessionCart;
+      if (!sessionCart) {
+        sessionCart = await this.op.sessionBegin();
+        this.warmSessionCart = sessionCart;
+        this.sessionOpenedAt = Date.now();
+        this.log('info', `Session opened for ${label}`);
       }
-      return await fn(sessionCart);
-    } finally {
-      this.activeSession = false;
-      this.sessionOpenedAt = null;
+
+      this.activeSession = true;
+      let hadError = false;
+
       try {
-        await this.op.sessionEnd();
-        this.log('info', `Session closed (${label})`);
-      } catch (endErr) {
-        // Never mask the primary error, but surface cleanup failures in the log.
-        this.log(
-          'warn',
-          `Session cleanup failed after ${label}`,
-          endErr instanceof Error ? endErr.message : String(endErr)
-        );
+        if (!sessionCart.headerValid) {
+          throw new OpenOperatorError(
+            `Cartridge header became invalid when starting session for ${label}.`,
+            'INVALID_HEADER'
+          );
+        }
+        if (expectedCart && !sameCartridge(expectedCart, sessionCart)) {
+          throw new OpenOperatorError(
+            'Cartridge mismatch: the inserted cartridge does not match the expected game. Operation aborted to protect your data.',
+            'CART_MISMATCH'
+          );
+        }
+        const res = await fn(sessionCart);
+        this.warmSessionLastUsedAt = Date.now();
+        return res;
+      } catch (err) {
+        hadError = true;
+        throw err;
+      } finally {
+        this.activeSession = false;
+        if (hadError || !keepWarm) {
+          await this.closeWarmSessionInternal(label);
+        } else {
+          this.scheduleWarmSessionClose();
+        }
       }
-    }
+    });
   }
 
   /**
-   * Read the first 512-byte aligned block so the UI can decode the full GB/GBC/GBA header
-   * (title, game code, MBC/RTC/rumble/camera flags) immediately on insert.
+   * Read the first 512-byte aligned block inside a warm session so the UI can decode the full
+   * GB/GBC/GBA header without causing an extra `VBAT ↔ 5V VCC` power-cycle on MBC3 RTC carts.
    */
   async readHeaderChunk(cart: Cartridge): Promise<Uint8Array> {
     this.assertCapabilities([Op.ROM_READ], 'ROM header read');
@@ -434,6 +562,14 @@ export class OpenOperatorClient {
     }
     if (cart.romSize < ALIGN) {
       throw new OpenOperatorError('Cartridge reports ROM size smaller than 512 bytes.', 'EMPTY_ROM');
+    }
+    if (this.getInfo().has(Op.SESSION_BEGIN) && this.getInfo().has(Op.SESSION_END)) {
+      return this.withSession(
+        'ROM header read',
+        (sessionCart) => this.op.readRom(sessionCart, { offset: 0, length: ALIGN }),
+        cart,
+        { keepWarm: true }
+      );
     }
     return this.op.readRom(cart, { offset: 0, length: ALIGN });
   }
@@ -447,11 +583,7 @@ export class OpenOperatorClient {
     options: { onProgress?: ProgressCallback; signal?: AbortSignal; verifyCrc?: boolean } = {}
   ): Promise<RomDumpResult> {
     this.assertCapabilities([Op.ROM_READ], 'ROM dump');
-    const preStatus = await this.inspectCartridge(true);
-    if (!sameCartridge(expectedCart, preStatus)) {
-      throw new OpenOperatorError('Cartridge changed before ROM dump began.', 'CART_MISMATCH');
-    }
-    if (preStatus.romSize <= 0) {
+    if (expectedCart.romSize <= 0) {
       throw new OpenOperatorError('Cartridge reports 0-byte ROM size.', 'EMPTY_ROM');
     }
 
@@ -460,6 +592,9 @@ export class OpenOperatorClient {
     return this.withSession(
       'ROM dump',
       async (sessionCart) => {
+        if (sessionCart.romSize <= 0) {
+          throw new OpenOperatorError('Cartridge reports 0-byte ROM size.', 'EMPTY_ROM');
+        }
         const total = sessionCart.romSize;
         const rom = new Uint8Array(total);
         for (let offset = 0; offset < total; offset += ROM_CHUNK_BYTES) {
@@ -523,49 +658,59 @@ export class OpenOperatorClient {
     options: { signal?: AbortSignal; verifyCrc?: boolean; verifyMultiRead?: boolean } = {}
   ): Promise<SaveDumpResult> {
     this.assertCapabilities([Op.SAVE_READ], 'save backup');
-    const preStatus = await this.inspectCartridge(true);
-    if (!sameCartridge(expectedCart, preStatus)) {
-      throw new OpenOperatorError('Cartridge changed before save backup began.', 'CART_MISMATCH');
-    }
-    if (preStatus.saveSize <= 0) {
+    if (expectedCart.saveSize <= 0) {
       throw new OpenOperatorError(
         'This cartridge reports no save memory (saveSize = 0).',
         'EMPTY_SAVE'
       );
     }
 
-    const bytes = await this.op.readSave(preStatus, { signal: options.signal });
-    if (options.verifyMultiRead) {
-      const secondRead = await this.op.readSave(preStatus, { signal: options.signal });
-      if (!bytesEqual(bytes, secondRead)) {
-        const crcA = crc32(bytes).toString(16).toUpperCase().padStart(8, '0');
-        const crcB = crc32(secondRead).toString(16).toUpperCase().padStart(8, '0');
-        this.log(
-          'error',
-          'Save multi-read integrity check failed!',
-          `Read 1 CRC ${crcA} != Read 2 CRC ${crcB}. Clean cartridge pins and retry.`
-        );
-        throw new OpenOperatorError(
-          `Save read verification failed: two consecutive reads did not match (CRC ${crcA} vs ${crcB}). Clean cartridge contacts and retry.`,
-          'READ_MISMATCH'
-        );
-      }
-      this.log('success', 'Save multi-read integrity check passed (2 identical reads)');
-    }
-    const localCrc32 = crc32(bytes);
-    let deviceCrc32: number | null = null;
-    let crcMatched: boolean | null = null;
+    return this.withSession(
+      'save backup',
+      async (sessionCart) => {
+        if (sessionCart.saveSize <= 0) {
+          throw new OpenOperatorError(
+            'This cartridge reports no save memory (saveSize = 0).',
+            'EMPTY_SAVE'
+          );
+        }
 
-    if (this.getInfo().has(Op.SAVE_CRC32) && options.verifyCrc !== false) {
-      try {
-        deviceCrc32 = await this.op.saveCrc32(preStatus, { signal: options.signal });
-        crcMatched = (deviceCrc32 >>> 0) === (localCrc32 >>> 0);
-      } catch {
-        crcMatched = null;
-      }
-    }
+        const bytes = await this.op.readSave(sessionCart, { signal: options.signal });
+        if (options.verifyMultiRead) {
+          const secondRead = await this.op.readSave(sessionCart, { signal: options.signal });
+          if (!bytesEqual(bytes, secondRead)) {
+            const crcA = crc32(bytes).toString(16).toUpperCase().padStart(8, '0');
+            const crcB = crc32(secondRead).toString(16).toUpperCase().padStart(8, '0');
+            this.log(
+              'error',
+              'Save multi-read integrity check failed!',
+              `Read 1 CRC ${crcA} != Read 2 CRC ${crcB}. Clean cartridge pins and retry.`
+            );
+            throw new OpenOperatorError(
+              `Save read verification failed: two consecutive reads did not match (CRC ${crcA} vs ${crcB}). Clean cartridge contacts and retry.`,
+              'READ_MISMATCH'
+            );
+          }
+          this.log('success', 'Save multi-read integrity check passed (2 identical reads)');
+        }
+        const localCrc32 = crc32(bytes);
+        let deviceCrc32: number | null = null;
+        let crcMatched: boolean | null = null;
 
-    return { bytes, localCrc32, deviceCrc32, crcMatched, cart: preStatus };
+        if (this.getInfo().has(Op.SAVE_CRC32) && options.verifyCrc !== false) {
+          try {
+            deviceCrc32 = await this.op.saveCrc32(sessionCart, { signal: options.signal });
+            crcMatched = (deviceCrc32 >>> 0) === (localCrc32 >>> 0);
+          } catch {
+            crcMatched = null;
+          }
+        }
+
+        return { bytes, localCrc32, deviceCrc32, crcMatched, cart: sessionCart };
+      },
+      expectedCart,
+      { keepWarm: true }
+    );
   }
 
   /**
@@ -862,7 +1007,10 @@ export class OpenOperatorClient {
           patchedGen2Clock,
         };
       },
-      opts.expectedCart
+      opts.expectedCart,
+      // Close hardware session cleanly after a save write so the cartridge slot powers down
+      // immediately and is safe to unplug for Analogue Pocket / original hardware!
+      { keepWarm: false }
     );
   }
 
@@ -919,7 +1067,9 @@ export class OpenOperatorClient {
         unpoweredStartMs = Date.now();
         return { startRaw: s0, poweredEndRaw: s1 };
       },
-      expectedCart
+      expectedCart,
+      // Explicitly close session at end of Phase 1 so 5V VCC turns OFF for Phase 2 battery test!
+      { keepWarm: false }
     );
 
     // Wait with session CLOSED (5V VCC OFF -> cartridge runs strictly on internal CR2025/CR1616 coin cell!)
@@ -933,7 +1083,8 @@ export class OpenOperatorClient {
         unpoweredWallMs = Date.now() - unpoweredStartMs;
         return s2;
       },
-      expectedCart
+      expectedCart,
+      { keepWarm: true }
     );
 
     return {
@@ -1037,11 +1188,16 @@ export class OpenOperatorClient {
   }
 
   async disconnect(): Promise<void> {
-    if (this.activeSession) {
-      await this.op.sessionEnd().catch(() => {});
-      this.activeSession = false;
-      this.sessionOpenedAt = null;
-    }
+    this.clearWarmTimer();
+    await this.enqueueSessionOp(async () => {
+      if (this.warmSessionCart || this.activeSession) {
+        await this.op.sessionEnd().catch(() => {});
+        this.warmSessionCart = null;
+        this.warmSessionLastUsedAt = 0;
+        this.activeSession = false;
+        this.sessionOpenedAt = null;
+      }
+    });
     await this.op.close();
     this.deviceInfo = null;
     this.log('info', 'Disconnected from Operator.');

@@ -288,3 +288,35 @@ test('safeWriteSave calibrates Pokémon Silver Pokégear to live cartridge RTC s
   assert.equal(totalMin, 24);
   assert.equal(totalSec, 21);
 });
+
+test('rapid consecutive readRtc() calls share a single warm session without power-cycling sessionBegin/sessionEnd', async () => {
+  const mock = new MockOperator('pokemon-crystal');
+  let sessionBegins = 0;
+  let sessionEnds = 0;
+  const origBegin = mock.sessionBegin.bind(mock);
+  const origEnd = mock.sessionEnd.bind(mock);
+  mock.sessionBegin = async () => {
+    sessionBegins += 1;
+    return origBegin();
+  };
+  mock.sessionEnd = async () => {
+    sessionEnds += 1;
+    return origEnd();
+  };
+
+  const client = await OpenOperatorClient.fromOperator(mock, 'Test', undefined, {
+    sessionLeaseMs: 5000,
+  });
+  const cart = await client.inspectCartridge(true);
+
+  // Fire 15 rapid consecutive readRtc calls (including overlapping concurrent promises!)
+  const results = await Promise.all(Array.from({ length: 15 }, () => client.readRtc(cart)));
+  assert.equal(results.length, 15);
+  assert.equal(sessionBegins, 1, 'must open hardware session only ONCE across 15 rapid readRtc calls');
+  assert.equal(sessionEnds, 0, 'warm session must remain open during rapid reads');
+  assert.equal(client.hasWarmSession(), true);
+
+  await client.closeWarmSession('test complete');
+  assert.equal(sessionEnds, 1, 'closeWarmSession must close hardware session cleanly once');
+  assert.equal(client.hasWarmSession(), false);
+});

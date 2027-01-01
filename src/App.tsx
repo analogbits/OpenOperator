@@ -958,6 +958,9 @@ export default function App() {
         }
       }
 
+      // Release warm hardware session now that ROM + save + RTC are loaded into embedded mGBA
+      await client.closeWarmSession('emulator launch').catch(() => {});
+
       setPlayerCartRtcRaw(liveRtcRaw);
       setPlayerRtcBatteryDry(dryBattery);
       if (liveRtcRaw) {

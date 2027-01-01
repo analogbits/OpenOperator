@@ -8,7 +8,7 @@ An open-source, **offline-first** replacement for Epilogue Playback built on the
   - **Embedded mGBA (WebAssembly)** powered by COOP/COEP via `coi-serviceworker.js`
   - **Local ROMs & Simulate Mode** work offline in any modern browser (including Safari, Firefox, and iPhone/iPad)
 - **Full User Guide:** See [HELP.md](HELP.md) (also built right into the app's **Help** tab).
-- **Desktop Apps (macOS / Windows / Linux):** **[Download Latest Release (`v0.4.3`)](https://github.com/analogbits/OpenOperator/releases/latest)**
+- **Desktop Apps (macOS / Windows / Linux):** **[Download Latest Release (`v0.4.4`)](https://github.com/analogbits/OpenOperator/releases/latest)**
   - Built & published automatically by GitHub Actions across all three platforms:
     - **macOS (`arm64`):** `.dmg`, `.zip`
     - **Windows (`x64`):** `.exe` installer (`nsis`), portable `.exe`
