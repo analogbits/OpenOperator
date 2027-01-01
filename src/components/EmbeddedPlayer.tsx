@@ -304,6 +304,10 @@ export function EmbeddedPlayer({
   const [saveSlot, setSaveSlot] = useState<1 | 2 | 3>(1);
   const [stateNotice, setStateNotice] = useState<string | null>(null);
   const [gamepadName, setGamepadName] = useState<string | null>(null);
+  const [showTouchPad, setShowTouchPad] = useState<boolean>(() =>
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth <= 720)
+  );
 
   const flashNotice = useCallback((msg: string) => {
     setStateNotice(msg);
@@ -746,6 +750,24 @@ export function EmbeddedPlayer({
     containerRef.current?.requestFullscreen?.().catch(() => {});
   };
 
+  const touchPress = (btn: string) => (e: React.PointerEvent) => {
+    e.preventDefault();
+    try {
+      emuRef.current?.buttonPress(btn);
+    } catch {
+      // ignore if idle
+    }
+  };
+
+  const touchRelease = (btn: string) => (e: React.PointerEvent) => {
+    e.preventDefault();
+    try {
+      emuRef.current?.buttonUnpress(btn);
+    } catch {
+      // ignore if idle
+    }
+  };
+
   const activePreset = DISPLAY_FILTERS.find((f) => f.id === displayFilter) ?? DISPLAY_FILTERS[0];
   const overlayStyle = buildOverlayStyle(activePreset.gridType, gridIntensity);
   const isGbGame = Boolean(loadedGame && /\.(gb|gbc)$/i.test(loadedGame));
@@ -979,6 +1001,13 @@ export function EmbeddedPlayer({
             <Maximize2 size={14} />
           </button>
           <button
+            onClick={() => setShowTouchPad((v) => !v)}
+            className={showTouchPad ? 'primary' : undefined}
+            title="Show / hide on-screen touch controls"
+          >
+            <Gamepad2 size={14} />
+          </button>
+          <button
             className="primary"
             onClick={handleSyncToCart}
             disabled={!canSyncToCart || status === 'idle' || busy}
@@ -1003,6 +1032,130 @@ export function EmbeddedPlayer({
         </span>
         {loadedSize > 0 && <span className="mono">{formatBytes(loadedSize)}</span>}
       </div>
+
+      {showTouchPad && (
+        <div className="touch-pad" aria-label="On-screen touch controls">
+          <div className="touch-shoulders">
+            <button
+              type="button"
+              className="touch-btn touch-shoulder-btn"
+              onPointerDown={touchPress('L')}
+              onPointerUp={touchRelease('L')}
+              onPointerCancel={touchRelease('L')}
+              onPointerLeave={touchRelease('L')}
+            >
+              L
+            </button>
+            <button
+              type="button"
+              className="touch-btn touch-shoulder-btn"
+              onPointerDown={touchPress('R')}
+              onPointerUp={touchRelease('R')}
+              onPointerCancel={touchRelease('R')}
+              onPointerLeave={touchRelease('R')}
+            >
+              R
+            </button>
+          </div>
+          <div className="touch-main-row">
+            <div className="touch-dpad">
+              <div />
+              <button
+                type="button"
+                className="touch-btn"
+                aria-label="Up"
+                onPointerDown={touchPress('Up')}
+                onPointerUp={touchRelease('Up')}
+                onPointerCancel={touchRelease('Up')}
+                onPointerLeave={touchRelease('Up')}
+              >
+                ▲
+              </button>
+              <div />
+              <button
+                type="button"
+                className="touch-btn"
+                aria-label="Left"
+                onPointerDown={touchPress('Left')}
+                onPointerUp={touchRelease('Left')}
+                onPointerCancel={touchRelease('Left')}
+                onPointerLeave={touchRelease('Left')}
+              >
+                ◀
+              </button>
+              <div />
+              <button
+                type="button"
+                className="touch-btn"
+                aria-label="Right"
+                onPointerDown={touchPress('Right')}
+                onPointerUp={touchRelease('Right')}
+                onPointerCancel={touchRelease('Right')}
+                onPointerLeave={touchRelease('Right')}
+              >
+                ▶
+              </button>
+              <div />
+              <button
+                type="button"
+                className="touch-btn"
+                aria-label="Down"
+                onPointerDown={touchPress('Down')}
+                onPointerUp={touchRelease('Down')}
+                onPointerCancel={touchRelease('Down')}
+                onPointerLeave={touchRelease('Down')}
+              >
+                ▼
+              </button>
+              <div />
+            </div>
+            <div className="touch-ab">
+              <button
+                type="button"
+                className="touch-btn touch-round-btn touch-b-btn"
+                onPointerDown={touchPress('B')}
+                onPointerUp={touchRelease('B')}
+                onPointerCancel={touchRelease('B')}
+                onPointerLeave={touchRelease('B')}
+              >
+                B
+              </button>
+              <button
+                type="button"
+                className="touch-btn touch-round-btn"
+                onPointerDown={touchPress('A')}
+                onPointerUp={touchRelease('A')}
+                onPointerCancel={touchRelease('A')}
+                onPointerLeave={touchRelease('A')}
+              >
+                A
+              </button>
+            </div>
+          </div>
+          <div className="touch-sys-row">
+            <button
+              type="button"
+              className="touch-btn touch-sys-btn"
+              onPointerDown={touchPress('Select')}
+              onPointerUp={touchRelease('Select')}
+              onPointerCancel={touchRelease('Select')}
+              onPointerLeave={touchRelease('Select')}
+            >
+              SELECT
+            </button>
+            <button
+              type="button"
+              className="touch-btn touch-sys-btn"
+              onPointerDown={touchPress('Start')}
+              onPointerUp={touchRelease('Start')}
+              onPointerCancel={touchRelease('Start')}
+              onPointerLeave={touchRelease('Start')}
+            >
+              START
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* ============================================================
           Modern Categorized Settings Modal (OpenEmu / Playback style)

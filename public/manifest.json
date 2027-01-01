@@ -1,0 +1,10 @@
+{
+  "name": "OpenOperator",
+  "short_name": "OpenOperator",
+  "description": "Offline-first GB Operator companion and embedded mGBA player.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0b0e12",
+  "theme_color": "#0b0e12",
+  "orientation": "any"
+}
