@@ -1598,6 +1598,7 @@ export default function App() {
           onSyncSaveToCart={(bytes, label) => void handleSafeWriteSave(bytes, label, true)}
           onLoadRomFromCart={() => void handlePlayInApp(false)}
           onForceRedumpRom={() => void handlePlayInApp(true)}
+          onConnectReader={!isDesktop ? () => void handleConnect('webusb') : undefined}
           onLog={addLocalLog}
           busy={busy}
         />

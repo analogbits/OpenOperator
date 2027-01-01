@@ -1,4 +1,4 @@
-import { BookOpen, Cpu, Gamepad2, HardDrive, ShieldCheck, Wrench } from 'lucide-react';
+import { BookOpen, Cpu, Gamepad2, HardDrive, ShieldCheck, Smartphone, Wrench } from 'lucide-react';
 
 export function HelpPanel() {
   return (
@@ -125,6 +125,57 @@ export function HelpPanel() {
                 Leave <strong>Off</strong> for carts with working batteries so OpenOperator always
                 boots from the live cartridge save and RTC. Turn <strong>On</strong> only when a
                 cart&apos;s coin-cell battery is dead.
+              </span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="card-header">
+          <h2 className="card-title">
+            <Smartphone size={16} style={{ color: 'var(--accent)' }} />
+            Mobile Handheld Play &amp; Writing Saves Back to Cartridge
+          </h2>
+        </div>
+        <div className="setting-group">
+          <div className="setting-row">
+            <div className="setting-meta">
+              <span className="setting-label">Handheld Layout (Screen Top, Controls Bottom)</span>
+              <span className="setting-desc">
+                Launching a game on mobile automatically enters the full-screen handheld layout:
+                crisp screen pinned at the top, save-state/cart-sync bar in the middle, and a
+                thumb-slide cross D-Pad + thumb-roll B/A cluster pinned at the bottom (rotates to
+                left/right controls in landscape). Tap <strong>Exit</strong> anytime to return to
+                tabs without stopping your game.
+              </span>
+            </div>
+          </div>
+          <div className="setting-row">
+            <div className="setting-meta">
+              <span className="setting-label">Android + Epilogue GB Operator (Direct USB-C Write-Back)</span>
+              <span className="setting-desc">
+                Plug your GB Operator directly into your Android phone/tablet via USB-C and open
+                OpenOperator in <strong>Chrome / Edge / Brave</strong>. Tap{' '}
+                <strong>Connect (WebUSB)</strong> (or <strong>Link Reader</strong> right inside the
+                handheld bar), then tap <strong>Write to Cart</strong> to flash your live{' '}
+                <code className="mono">.sav</code> straight onto the physical cartridge.
+              </span>
+            </div>
+          </div>
+          <div className="setting-row">
+            <div className="setting-meta">
+              <span className="setting-label">iPhone / iPad (iOS Share Sheet → iCloud / Playback → Cart)</span>
+              <span className="setting-desc">
+                Apple blocks WebUSB in all iOS browsers, and Epilogue&apos;s iOS <strong>Retrace</strong>{' '}
+                app is built for cartridge verification/pricing rather than third-party{' '}
+                <code className="mono">.sav</code> flashing. On iPhone, tap{' '}
+                <strong>Open ROM</strong> (you can pick ROM + <code className="mono">.sav</code>{' '}
+                together), save in-game, and tap <strong>Share .sav</strong> in the handheld bar to
+                send a clean standard-size <code className="mono">32,768 B .sav</code> directly to{' '}
+                <strong>iCloud Drive → RetroArch → saves</strong> (or Files / AirDrop), then click{' '}
+                <strong>Sync from iCloud</strong> or <strong>Write Save to Cart</strong> on your
+                Mac/PC OpenOperator (or Epilogue Playback) to write it straight to the cartridge.
               </span>
             </div>
           </div>

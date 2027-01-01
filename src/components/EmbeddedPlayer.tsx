@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
+  Download,
   FastForward,
+  FolderInput,
   Gamepad2,
   Maximize2,
   Monitor,
@@ -10,16 +13,19 @@ import {
   Rewind,
   Save,
   Settings,
+  Share2,
   ShieldCheck,
+  Smartphone,
   Square,
   Upload,
+  Usb,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import mGBA from '@thenick775/mgba-wasm';
 import type { mGBAEmulator } from '@thenick775/mgba-wasm';
-import { formatBytes } from '../lib/operator';
+import { formatBytes, triggerBrowserDownload } from '../lib/operator';
 import type { AppSettings } from '../lib/settings';
 
 type AspectMode = 'auto' | 'gb' | 'gba' | 'fill';
@@ -192,8 +198,27 @@ interface EmbeddedPlayerProps {
   onSyncSaveToCart: (saveBytes: Uint8Array, sourceLabel: string) => void;
   onLoadRomFromCart: () => void;
   onForceRedumpRom?: () => void;
+  /** Optional hook so mobile/Android users can connect an Epilogue GB Operator via USB-C directly from the player. */
+  onConnectReader?: () => void;
   onLog?: (level: 'info' | 'warn' | 'error' | 'success', message: string, detail?: string) => void;
   busy: boolean;
+}
+
+const STANDARD_SAVE_SIZES = [512, 8192, 32768, 65536, 98304, 131072] as const;
+
+function stripEmulatorRtcTrailer(raw: Uint8Array): Uint8Array {
+  for (const std of STANDARD_SAVE_SIZES) {
+    const extra = raw.byteLength - std;
+    if (extra === 48 || extra === 44 || extra === 16) {
+      return raw.subarray(0, std);
+    }
+  }
+  return raw;
+}
+
+function isMobileViewport(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean(window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth <= 820);
 }
 
 /**
@@ -261,6 +286,7 @@ export function EmbeddedPlayer({
   onSyncSaveToCart,
   onLoadRomFromCart,
   onForceRedumpRom,
+  onConnectReader,
   onLog,
   busy,
 }: EmbeddedPlayerProps) {
@@ -268,7 +294,14 @@ export function EmbeddedPlayer({
   const emuRef = useRef<mGBAEmulator | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const lastBootedRef = useRef<Uint8Array | null>(null);
+  const activeRomBytesRef = useRef<Uint8Array | null>(null);
+  const activeRomNameRef = useRef<string | null>(null);
   const mgbaLogRef = useRef<string[]>([]);
+  const dpadZoneRef = useRef<HTMLDivElement>(null);
+  const abZoneRef = useRef<HTMLDivElement>(null);
+  const dpadPressedRef = useRef<Set<string>>(new Set());
+  const abPointerMapRef = useRef<Map<number, Set<'A' | 'B'>>>(new Map());
+  const abPressedRef = useRef<Set<'A' | 'B'>>(new Set());
 
   const mutedRef = useRef(false);
   const volumeRef = useRef(1);
@@ -304,10 +337,12 @@ export function EmbeddedPlayer({
   const [saveSlot, setSaveSlot] = useState<1 | 2 | 3>(1);
   const [stateNotice, setStateNotice] = useState<string | null>(null);
   const [gamepadName, setGamepadName] = useState<string | null>(null);
-  const [showTouchPad, setShowTouchPad] = useState<boolean>(() =>
-    typeof window !== 'undefined' &&
-    Boolean(window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth <= 720)
-  );
+  const [showTouchPad, setShowTouchPad] = useState<boolean>(() => isMobileViewport());
+  const [handheldMode, setHandheldMode] = useState<boolean>(false);
+  const [activeDpadDirs, setActiveDpadDirs] = useState<ReadonlySet<string>>(() => new Set());
+  const [activeAbBtns, setActiveAbBtns] = useState<ReadonlySet<'A' | 'B'>>(() => new Set());
+
+  const canWebUsbInBrowser = typeof navigator !== 'undefined' && 'usb' in navigator;
 
   const flashNotice = useCallback((msg: string) => {
     setStateNotice(msg);
@@ -474,9 +509,15 @@ export function EmbeddedPlayer({
           frameSkip: frameSkipRef.current,
         });
 
+        activeRomBytesRef.current = rom;
+        activeRomNameRef.current = displayRomName;
         setLoadedGame(displayRomName);
         setLoadedSize(rom.byteLength);
         setStatus('running');
+        if (isMobileViewport()) {
+          setShowTouchPad(true);
+          setHandheldMode(true);
+        }
 
         const isGba = /\.gba$/i.test(safeRomName);
         setDisplayFilter((prev) => {
@@ -642,7 +683,10 @@ export function EmbeddedPlayer({
     setStatus('idle');
     setLoadedGame(null);
     setLoadedSize(0);
+    setHandheldMode(false);
     lastBootedRef.current = null;
+    activeRomBytesRef.current = null;
+    activeRomNameRef.current = null;
     lastAutoSavedHexRef.current = 0;
   };
 
@@ -726,34 +770,290 @@ export function EmbeddedPlayer({
     flashNotice(`Loaded Slot ${saveSlot}`);
   };
 
+  // Lock page scroll while full-screen mobile handheld mode is active
+  useEffect(() => {
+    if (!handheldMode) return;
+    const prevOverflow = document.body.style.overflow;
+    const prevOverscroll = document.body.style.overscrollBehavior;
+    document.body.style.overflow = 'hidden';
+    document.body.style.overscrollBehavior = 'none';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.body.style.overscrollBehavior = prevOverscroll;
+    };
+  }, [handheldMode]);
+
   const handleSyncToCart = () => {
     const emu = emuRef.current;
     if (!emu) return;
     const liveSave = emu.getSave();
     if (!liveSave || liveSave.byteLength === 0) {
-      setErrorMsg('No active save data found in mGBA for this game.');
+      setErrorMsg('No active save data found in mGBA for this game (save inside the game first).');
+      flashNotice('Save in-game first');
       return;
     }
-    onSyncSaveToCart(liveSave.slice(), `${loadedGame ?? 'emulator'}.sav`);
+    const cleanSave = settings.rtcDataInSaveFile ? liveSave.slice() : stripEmulatorRtcTrailer(liveSave).slice();
+    onSyncSaveToCart(cleanSave, `${loadedGame ?? 'emulator'}.sav`);
+  };
+
+  const handleExportSaveFile = async () => {
+    const emu = emuRef.current;
+    if (!emu) return;
+    const liveSave = emu.getSave();
+    if (!liveSave || liveSave.byteLength === 0) {
+      setErrorMsg('No in-game save data yet — save inside the game first, then export.');
+      flashNotice('Save in-game first');
+      return;
+    }
+    const normalized = settings.rtcDataInSaveFile ? liveSave.slice() : stripEmulatorRtcTrailer(liveSave).slice();
+    const stem = (loadedGame ?? 'game').replace(/\.(gb|gbc|gba)$/i, '');
+    const outName = `${stem}.sav`;
+
+    try {
+      const file = new File([normalized], outName, { type: 'application/octet-stream' });
+      const nav = navigator as Navigator & {
+        canShare?: (data?: ShareData) => boolean;
+      };
+      if (typeof nav.share === 'function' && nav.canShare?.({ files: [file] })) {
+        await nav.share({
+          files: [file],
+          title: outName,
+        });
+        flashNotice(`Shared ${outName}`);
+        onLog?.('success', `Shared hardware-compatible save: ${outName} (${formatBytes(normalized.byteLength)})`);
+        return;
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      // Fall back to direct file download if Web Share failed
+    }
+
+    triggerBrowserDownload(outName, normalized);
+    flashNotice(`Saved ${outName}`);
+    onLog?.('success', `Exported hardware-compatible save: ${outName} (${formatBytes(normalized.byteLength)})`);
   };
 
   const handleLocalRomPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    lastBootedRef.current = bytes;
-    await bootGame(bytes, file.name, null, null);
+    const files = Array.from(e.target.files ?? []);
+    if (files.length === 0) return;
+    const romFile = files.find((f) => /\.(gb|gbc|gba)$/i.test(f.name));
+    const savFile = files.find((f) => /\.(sav|srm)$/i.test(f.name));
     e.target.value = '';
+
+    if (romFile) {
+      const romBuf = new Uint8Array(await romFile.arrayBuffer());
+      const savBuf = savFile ? new Uint8Array(await savFile.arrayBuffer()) : null;
+      lastBootedRef.current = romBuf;
+      await bootGame(romBuf, romFile.name, savBuf, savFile?.name ?? null);
+      if (savFile) {
+        flashNotice(`Loaded ${savFile.name}`);
+      }
+      return;
+    }
+
+    if (savFile && activeRomBytesRef.current && activeRomNameRef.current) {
+      const savBuf = new Uint8Array(await savFile.arrayBuffer());
+      await bootGame(activeRomBytesRef.current, activeRomNameRef.current, savBuf, savFile.name);
+      flashNotice(`Loaded ${savFile.name}`);
+    }
+  };
+
+  const handleImportSavePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const savFile = e.target.files?.[0];
+    e.target.value = '';
+    if (!savFile) return;
+    if (!activeRomBytesRef.current || !activeRomNameRef.current) {
+      setErrorMsg('Open a ROM first (or select both ROM and .sav together via Open ROM).');
+      return;
+    }
+    const savBuf = new Uint8Array(await savFile.arrayBuffer());
+    await bootGame(activeRomBytesRef.current, activeRomNameRef.current, savBuf, savFile.name);
+    flashNotice(`Loaded ${savFile.name}`);
+    onLog?.('success', `Loaded save file ${savFile.name} into ${activeRomNameRef.current}`);
   };
 
   const handleFullscreen = () => {
+    if (isMobileViewport()) {
+      setShowTouchPad(true);
+      setHandheldMode((v) => !v);
+      return;
+    }
     containerRef.current?.requestFullscreen?.().catch(() => {});
+  };
+
+  const applyDpadDirections = useCallback((nextDirs: Set<string>) => {
+    const prev = dpadPressedRef.current;
+    let changed = false;
+    for (const dir of prev) {
+      if (!nextDirs.has(dir)) {
+        changed = true;
+        try {
+          emuRef.current?.buttonUnpress(dir);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    for (const dir of nextDirs) {
+      if (!prev.has(dir)) {
+        changed = true;
+        try {
+          emuRef.current?.buttonPress(dir);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    if (changed) {
+      dpadPressedRef.current = nextDirs;
+      setActiveDpadDirs(new Set(nextDirs));
+      if (nextDirs.size > 0) {
+        try {
+          navigator.vibrate?.(6);
+        } catch {
+          // ignore unsupported vibration API
+        }
+      }
+    }
+  }, []);
+
+  const computeDpadFromPoint = useCallback((clientX: number, clientY: number): Set<string> => {
+    const el = dpadZoneRef.current;
+    const dirs = new Set<string>();
+    if (!el) return dirs;
+    const rect = el.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const dx = clientX - cx;
+    const dy = clientY - cy;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 13) return dirs; // Comfortable center pivot deadzone
+
+    const angle = (Math.atan2(dy, dx) * 180) / Math.PI; // -180..180, 0 = Right, 90 = Down
+    if (angle >= -67.5 && angle <= 67.5) dirs.add('Right');
+    if (angle >= 22.5 && angle <= 157.5) dirs.add('Down');
+    if (angle >= 112.5 || angle <= -112.5) dirs.add('Left');
+    if (angle <= -22.5 && angle >= -157.5) dirs.add('Up');
+    return dirs;
+  }, []);
+
+  const handleDpadPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore synthetic events without active pointerId
+    }
+    applyDpadDirections(computeDpadFromPoint(e.clientX, e.clientY));
+  };
+
+  const handleDpadPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.buttons === 0 && e.pointerType === 'mouse') return;
+    if (dpadPressedRef.current.size === 0 && !e.currentTarget.hasPointerCapture?.(e.pointerId)) return;
+    e.preventDefault();
+    applyDpadDirections(computeDpadFromPoint(e.clientX, e.clientY));
+  };
+
+  const handleDpadPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    applyDpadDirections(new Set());
+  };
+
+  const syncAbButtons = useCallback(() => {
+    const union = new Set<'A' | 'B'>();
+    for (const set of abPointerMapRef.current.values()) {
+      for (const b of set) union.add(b);
+    }
+    const prev = abPressedRef.current;
+    let changed = false;
+    for (const b of prev) {
+      if (!union.has(b)) {
+        changed = true;
+        try {
+          emuRef.current?.buttonUnpress(b);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    for (const b of union) {
+      if (!prev.has(b)) {
+        changed = true;
+        try {
+          emuRef.current?.buttonPress(b);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    if (changed) {
+      abPressedRef.current = union;
+      setActiveAbBtns(new Set(union));
+      if (union.size > 0) {
+        try {
+          navigator.vibrate?.(8);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, []);
+
+  const computeAbFromPoint = useCallback((clientX: number, clientY: number): Set<'A' | 'B'> => {
+    const el = abZoneRef.current;
+    const hit = new Set<'A' | 'B'>();
+    if (!el) return hit;
+    const rect = el.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    // B center: (35, height - 35), A center: (width - 35, 37), generous 40px radius for thumb-roll B+A
+    const bDist = Math.hypot(x - 35, y - (rect.height - 35));
+    const aDist = Math.hypot(x - (rect.width - 35), y - 37);
+    if (bDist <= 40) hit.add('B');
+    if (aDist <= 40) hit.add('A');
+    return hit;
+  }, []);
+
+  const handleAbPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore synthetic events without active pointerId
+    }
+    abPointerMapRef.current.set(e.pointerId, computeAbFromPoint(e.clientX, e.clientY));
+    syncAbButtons();
+  };
+
+  const handleAbPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!abPointerMapRef.current.has(e.pointerId)) return;
+    e.preventDefault();
+    abPointerMapRef.current.set(e.pointerId, computeAbFromPoint(e.clientX, e.clientY));
+    syncAbButtons();
+  };
+
+  const handleAbPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    abPointerMapRef.current.delete(e.pointerId);
+    syncAbButtons();
   };
 
   const touchPress = (btn: string) => (e: React.PointerEvent) => {
     e.preventDefault();
     try {
+      (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    } catch {
+      // ignore
+    }
+    try {
       emuRef.current?.buttonPress(btn);
+      navigator.vibrate?.(6);
     } catch {
       // ignore if idle
     }
@@ -783,102 +1083,190 @@ export function EmbeddedPlayer({
             : '3 / 2';
   const maxWidthPx = screenSize === 'compact' ? 480 : screenSize === 'cinema' ? 960 : 680;
 
+  const isHandheldActive = handheldMode && status !== 'idle';
+
   return (
-    <section className="card" ref={containerRef}>
-      <div className="card-header">
-        <div className="row">
-          <h2 className="card-title">
-            <Play size={16} style={{ color: 'var(--accent)' }} />
-            {loadedGame ? loadedGame : 'mGBA Player'}
-          </h2>
-          {loadedGame && (
-            <span className="badge">{activePreset.label}</span>
-          )}
-          {settings.useLocalSaveForDeadBattery && (
-            <span className="badge warn">Local Save + Mac RTC</span>
-          )}
-          {gamepadName && (
-            <span className="badge ok" title={gamepadName}>
-              <Gamepad2 size={12} /> Controller
-            </span>
-          )}
-          {stateNotice && <span className="badge ok">{stateNotice}</span>}
-        </div>
-        <div className="row">
-          <button
-            onClick={() => setShowSettings(true)}
-            title="Open Player & Cartridge Settings"
-          >
-            <Settings size={14} />
-            Settings
-          </button>
-          <label
-            style={{
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '0.4rem',
-              padding: '0.52rem 0.92rem',
-              borderRadius: 10,
-              border: '1px solid var(--border)',
-              background: 'var(--surface-2)',
-              fontSize: '0.855rem',
-              fontWeight: 550,
-            }}
-          >
-            <Upload size={14} />
-            Open ROM
-            <input
-              type="file"
-              accept=".gb,.gbc,.gba"
-              onChange={handleLocalRomPick}
-              style={{ display: 'none' }}
-            />
-          </label>
-          {onForceRedumpRom && (
+    <section className={`card ${isHandheldActive ? 'handheld-shell' : ''}`} ref={containerRef}>
+      {isHandheldActive ? (
+        <div className="handheld-topbar">
+          <div className="row" style={{ gap: '0.35rem', flexWrap: 'nowrap', minWidth: 0 }}>
             <button
-              onClick={onForceRedumpRom}
-              disabled={busy}
-              title="Bypass local ROM cache and re-dump fresh from the inserted cartridge"
+              type="button"
+              className="handheld-icon-btn"
+              onClick={() => setHandheldMode(false)}
+              title="Exit full-screen handheld view (game keeps running)"
             >
-              <RotateCcw size={14} />
-              Force Re-dump
+              <ArrowLeft size={14} />
+              Exit
             </button>
-          )}
-          <button
-            className="primary"
-            onClick={onLoadRomFromCart}
-            disabled={busy}
-            title="Launch inserted cartridge (uses verified local ROM cache when valid)"
-          >
-            <Play size={14} />
-            Play Cartridge
-          </button>
+            <span className="handheld-title">{loadedGame ?? 'OpenOperator'}</span>
+            {stateNotice && (
+              <span className="badge ok" style={{ fontSize: '0.68rem', padding: '0.14rem 0.45rem' }}>
+                {stateNotice}
+              </span>
+            )}
+          </div>
+          <div className="row" style={{ gap: '0.3rem', flexWrap: 'nowrap' }}>
+            <button
+              type="button"
+              className="handheld-icon-btn"
+              onClick={togglePause}
+              disabled={status !== 'running' && status !== 'paused'}
+              aria-label={status === 'paused' ? 'Resume' : 'Pause'}
+            >
+              {status === 'paused' ? <Play size={13} /> : <Pause size={13} />}
+            </button>
+            <button
+              type="button"
+              className="handheld-icon-btn"
+              onClick={cycleSpeed}
+              title="Fast-forward speed"
+            >
+              <span className="mono">{speed}×</span>
+            </button>
+            <button
+              type="button"
+              className="handheld-icon-btn"
+              onClick={toggleMute}
+              aria-label={muted ? 'Unmute' : 'Mute'}
+            >
+              {muted ? <VolumeX size={13} /> : <Volume2 size={13} />}
+            </button>
+            <button
+              type="button"
+              className="handheld-icon-btn"
+              onClick={() => setShowSettings(true)}
+              aria-label="Settings"
+            >
+              <Settings size={13} />
+            </button>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="card-header">
+          <div className="row">
+            <h2 className="card-title">
+              <Play size={16} style={{ color: 'var(--accent)' }} />
+              {loadedGame ? loadedGame : 'mGBA Player'}
+            </h2>
+            {loadedGame && (
+              <span className="badge">{activePreset.label}</span>
+            )}
+            {settings.useLocalSaveForDeadBattery && (
+              <span className="badge warn">Local Save + Mac RTC</span>
+            )}
+            {gamepadName && (
+              <span className="badge ok" title={gamepadName}>
+                <Gamepad2 size={12} /> Controller
+              </span>
+            )}
+            {stateNotice && <span className="badge ok">{stateNotice}</span>}
+          </div>
+          <div className="row">
+            {status !== 'idle' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowTouchPad(true);
+                  setHandheldMode(true);
+                }}
+                title="Enter mobile handheld layout (screen at top, controls at bottom)"
+              >
+                <Smartphone size={14} />
+                Handheld
+              </button>
+            )}
+            <button
+              onClick={() => setShowSettings(true)}
+              title="Open Player & Cartridge Settings"
+            >
+              <Settings size={14} />
+              Settings
+            </button>
+            <label
+              style={{
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.4rem',
+                padding: '0.52rem 0.92rem',
+                borderRadius: 10,
+                border: '1px solid var(--border)',
+                background: 'var(--surface-2)',
+                fontSize: '0.855rem',
+                fontWeight: 550,
+              }}
+              title="Open a local .gb / .gbc / .gba ROM (you can also select its .sav file at the same time)"
+            >
+              <Upload size={14} />
+              Open ROM
+              <input
+                type="file"
+                multiple
+                accept=".gb,.gbc,.gba,.sav,.srm"
+                onChange={handleLocalRomPick}
+                style={{ display: 'none' }}
+              />
+            </label>
+            {status !== 'idle' && (
+              <label
+                style={{
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.35rem',
+                  padding: '0.52rem 0.82rem',
+                  borderRadius: 10,
+                  border: '1px solid var(--border)',
+                  background: 'var(--surface-2)',
+                  fontSize: '0.855rem',
+                  fontWeight: 550,
+                }}
+                title="Load a .sav / .srm save file into the active ROM"
+              >
+                <FolderInput size={14} />
+                Load .sav
+                <input
+                  type="file"
+                  accept=".sav,.srm"
+                  onChange={handleImportSavePick}
+                  style={{ display: 'none' }}
+                />
+              </label>
+            )}
+            {onForceRedumpRom && (
+              <button
+                onClick={onForceRedumpRom}
+                disabled={busy}
+                title="Bypass local ROM cache and re-dump fresh from the inserted cartridge"
+              >
+                <RotateCcw size={14} />
+                Force Re-dump
+              </button>
+            )}
+            <button
+              className="primary"
+              onClick={onLoadRomFromCart}
+              disabled={busy}
+              title="Launch inserted cartridge (uses verified local ROM cache when valid)"
+            >
+              <Play size={14} />
+              Play Cartridge
+            </button>
+          </div>
+        </div>
+      )}
 
       {errorMsg && (
-        <div className="banner error" style={{ marginBottom: '0.85rem' }}>
+        <div className="banner error" style={{ marginBottom: isHandheldActive ? '0.25rem' : '0.85rem' }}>
           <span>{errorMsg}</span>
         </div>
       )}
 
-      {/* Clean distraction-free gameplay stage */}
-      <div
-        style={{
-          background: '#05070b',
-          border: '1px solid var(--border)',
-          borderRadius: 14,
-          display: 'grid',
-          placeItems: 'center',
-          minHeight: 400,
-          overflow: 'hidden',
-          position: 'relative',
-          marginBottom: '0.85rem',
-          boxShadow: 'inset 0 0 60px rgba(0,0,0,0.65)',
-        }}
-      >
+      {/* Clean distraction-free gameplay stage — ALWAYS FIRST (TOP ON MOBILE) */}
+      <div className="player-stage">
         <div
+          className="player-stage-inner"
           style={{
             position: 'relative',
             width: '100%',
@@ -915,13 +1303,13 @@ export function EmbeddedPlayer({
           )}
         </div>
         {status === 'idle' && (
-          <div className="muted" style={{ textAlign: 'center', padding: '2.5rem' }}>
+          <div className="muted" style={{ textAlign: 'center', padding: '2rem 1.25rem' }}>
             <div style={{ fontSize: '1.05rem', fontWeight: 650, color: 'var(--text)', marginBottom: '0.4rem' }}>
               Ready to play offline
             </div>
-            <div style={{ maxWidth: 420, margin: '0 auto', lineHeight: 1.5 }}>
-              Click <strong>Play Cartridge</strong> to launch your inserted GB / GBC / GBA game
-              right here, or open any local ROM file.
+            <div style={{ maxWidth: 440, margin: '0 auto', lineHeight: 1.5 }}>
+              Click <strong>Play Cartridge</strong> to launch your inserted GB / GBC / GBA game, or tap{' '}
+              <strong>Open ROM</strong> to play any local ROM (select ROM + <code>.sav</code> together to continue an existing save).
             </div>
           </div>
         )}
@@ -932,108 +1320,191 @@ export function EmbeddedPlayer({
         )}
       </div>
 
-      {/* Playback-style sleek control dock */}
-      <div className="player-dock">
-        <div className="row" style={{ gap: '0.35rem' }}>
-          <button
-            onClick={togglePause}
-            disabled={status !== 'running' && status !== 'paused'}
-            title={status === 'paused' ? 'Resume' : 'Pause'}
-          >
-            {status === 'paused' ? <Play size={14} /> : <Pause size={14} />}
-          </button>
-          <button onClick={handleReset} disabled={status !== 'running' && status !== 'paused'} title="Reset">
-            <RotateCcw size={14} />
-          </button>
-          <button onClick={stopEmulator} disabled={status === 'idle'} title="Stop (auto-syncs save if enabled)">
-            <Square size={14} />
-          </button>
-          <button
-            onMouseDown={() => setRewindActive(true)}
-            onMouseUp={() => setRewindActive(false)}
-            onMouseLeave={() => rewinding && setRewindActive(false)}
-            disabled={status !== 'running'}
-            className={rewinding ? 'primary' : undefined}
-            title="Hold to rewind"
-          >
-            <Rewind size={14} />
-          </button>
-          <button onClick={cycleSpeed} disabled={status === 'idle'} title="Fast forward speed">
-            <FastForward size={14} />
-            <span className="mono" style={{ fontSize: '0.78rem' }}>{speed}×</span>
-          </button>
-          <button onClick={toggleMute} disabled={status === 'idle'} title="Mute / Unmute">
-            {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
-          </button>
-          <input
-            type="range"
-            min={0}
-            max={1}
-            step={0.05}
-            value={muted ? 0 : volume}
-            onChange={(e) => handleVolumeChange(Number(e.target.value))}
-            style={{ width: 78 }}
-            aria-label="Volume"
-            disabled={status === 'idle'}
-          />
-        </div>
-
-        <div className="row" style={{ gap: '0.35rem' }}>
-          <div className="segmented" aria-label="Save state slot">
-            {([1, 2, 3] as const).map((s) => (
-              <button
-                key={s}
-                className={saveSlot === s ? 'active' : ''}
-                onClick={() => setSaveSlot(s)}
-                disabled={status === 'idle'}
-              >
-                S{s}
-              </button>
-            ))}
+      {isHandheldActive ? (
+        <div className="handheld-utility-bar" aria-label="Save states and cartridge write-back">
+          <div className="row" style={{ gap: '0.28rem', flexWrap: 'nowrap' }}>
+            <button
+              type="button"
+              onClick={() => setSaveSlot((s) => (s === 1 ? 2 : s === 2 ? 3 : 1))}
+              title="Cycle save state slot"
+            >
+              Slot S{saveSlot}
+            </button>
+            <button type="button" onClick={handleSaveState} disabled={status !== 'running' && status !== 'paused'}>
+              Save
+            </button>
+            <button type="button" onClick={handleLoadState} disabled={status !== 'running' && status !== 'paused'}>
+              Load
+            </button>
           </div>
-          <button onClick={handleSaveState} disabled={status !== 'running' && status !== 'paused'}>
-            Save
-          </button>
-          <button onClick={handleLoadState} disabled={status !== 'running' && status !== 'paused'}>
-            Load
-          </button>
-          <button onClick={handleFullscreen} disabled={status === 'idle'} title="Fullscreen">
-            <Maximize2 size={14} />
-          </button>
-          <button
-            onClick={() => setShowTouchPad((v) => !v)}
-            className={showTouchPad ? 'primary' : undefined}
-            title="Show / hide on-screen touch controls"
-          >
-            <Gamepad2 size={14} />
-          </button>
-          <button
-            className="primary"
-            onClick={handleSyncToCart}
-            disabled={!canSyncToCart || status === 'idle' || busy}
-            title="Sync live save back to cartridge (with pre-write backup)"
-          >
-            <Save size={14} />
-            Sync Save
-          </button>
+          <div className="row" style={{ gap: '0.28rem', flexWrap: 'nowrap' }}>
+            {canSyncToCart ? (
+              <button
+                type="button"
+                className="primary"
+                onClick={handleSyncToCart}
+                disabled={busy}
+                title="Write live in-game save directly back onto the physical cartridge in your Epilogue GB Operator"
+              >
+                <Save size={12} />
+                Write to Cart
+              </button>
+            ) : canWebUsbInBrowser && onConnectReader ? (
+              <button
+                type="button"
+                className="primary"
+                onClick={onConnectReader}
+                disabled={busy}
+                title="Connect plugged-in Epilogue GB Operator over USB-C (WebUSB) to write save back to cartridge"
+              >
+                <Usb size={12} />
+                Link Reader
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => void handleExportSaveFile()}
+              title="Share or export standard hardware-compatible .sav (for iCloud Drive / RetroArch / Epilogue Playback)"
+            >
+              <Share2 size={12} />
+              Share .sav
+            </button>
+            <label className="util-file-label" title="Load a .sav / .srm file into this game">
+              <FolderInput size={12} />
+              Load .sav
+              <input
+                type="file"
+                accept=".sav,.srm"
+                onChange={handleImportSavePick}
+                style={{ display: 'none' }}
+              />
+            </label>
+          </div>
         </div>
-      </div>
+      ) : (
+        <>
+          {/* Playback-style sleek control dock */}
+          <div className="player-dock">
+            <div className="row" style={{ gap: '0.35rem' }}>
+              <button
+                onClick={togglePause}
+                disabled={status !== 'running' && status !== 'paused'}
+                title={status === 'paused' ? 'Resume' : 'Pause'}
+              >
+                {status === 'paused' ? <Play size={14} /> : <Pause size={14} />}
+              </button>
+              <button onClick={handleReset} disabled={status !== 'running' && status !== 'paused'} title="Reset">
+                <RotateCcw size={14} />
+              </button>
+              <button onClick={stopEmulator} disabled={status === 'idle'} title="Stop (auto-syncs save if enabled)">
+                <Square size={14} />
+              </button>
+              <button
+                onMouseDown={() => setRewindActive(true)}
+                onMouseUp={() => setRewindActive(false)}
+                onMouseLeave={() => rewinding && setRewindActive(false)}
+                disabled={status !== 'running'}
+                className={rewinding ? 'primary' : undefined}
+                title="Hold to rewind"
+              >
+                <Rewind size={14} />
+              </button>
+              <button onClick={cycleSpeed} disabled={status === 'idle'} title="Fast forward speed">
+                <FastForward size={14} />
+                <span className="mono" style={{ fontSize: '0.78rem' }}>{speed}×</span>
+              </button>
+              <button onClick={toggleMute} disabled={status === 'idle'} title="Mute / Unmute">
+                {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={muted ? 0 : volume}
+                onChange={(e) => handleVolumeChange(Number(e.target.value))}
+                style={{ width: 78 }}
+                aria-label="Volume"
+                disabled={status === 'idle'}
+              />
+            </div>
 
-      <div
-        className="row muted"
-        style={{ marginTop: '0.65rem', fontSize: '0.75rem', justifyContent: 'space-between' }}
-      >
-        <span>
-          <strong className="mono">Arrows</strong> D-Pad ·{' '}
-          <strong className="mono">X</strong> A · <strong className="mono">Z</strong> B ·{' '}
-          <strong className="mono">Enter</strong> Start ·{' '}
-          <strong className="mono">Backspace</strong> Select ·{' '}
-          <strong className="mono">A / S</strong> L / R
-        </span>
-        {loadedSize > 0 && <span className="mono">{formatBytes(loadedSize)}</span>}
-      </div>
+            <div className="row" style={{ gap: '0.35rem' }}>
+              <div className="segmented" aria-label="Save state slot">
+                {([1, 2, 3] as const).map((s) => (
+                  <button
+                    key={s}
+                    className={saveSlot === s ? 'active' : ''}
+                    onClick={() => setSaveSlot(s)}
+                    disabled={status === 'idle'}
+                  >
+                    S{s}
+                  </button>
+                ))}
+              </div>
+              <button onClick={handleSaveState} disabled={status !== 'running' && status !== 'paused'}>
+                Save
+              </button>
+              <button onClick={handleLoadState} disabled={status !== 'running' && status !== 'paused'}>
+                Load
+              </button>
+              <button
+                onClick={() => void handleExportSaveFile()}
+                disabled={status === 'idle'}
+                title="Export or share clean hardware-standard .sav file (for iCloud Drive / RetroArch / Epilogue Playback)"
+              >
+                <Download size={14} />
+                Export .sav
+              </button>
+              <button onClick={handleFullscreen} disabled={status === 'idle'} title="Fullscreen / Handheld view">
+                <Maximize2 size={14} />
+              </button>
+              <button
+                onClick={() => setShowTouchPad((v) => !v)}
+                className={showTouchPad ? 'primary' : undefined}
+                title="Show / hide on-screen touch controls"
+              >
+                <Gamepad2 size={14} />
+              </button>
+              {!canSyncToCart && canWebUsbInBrowser && onConnectReader && status !== 'idle' ? (
+                <button
+                  onClick={onConnectReader}
+                  disabled={busy}
+                  title="Connect plugged-in Epilogue GB Operator via USB-C (WebUSB) to write save back to cartridge"
+                >
+                  <Usb size={14} />
+                  Link Reader
+                </button>
+              ) : null}
+              <button
+                className="primary"
+                onClick={handleSyncToCart}
+                disabled={!canSyncToCart || status === 'idle' || busy}
+                title="Write live save back to physical cartridge (with pre-write backup & verification)"
+              >
+                <Save size={14} />
+                Sync Save
+              </button>
+            </div>
+          </div>
 
-      {showTouchPad && (
+          <div
+            className="row muted"
+            style={{ marginTop: '0.65rem', fontSize: '0.75rem', justifyContent: 'space-between' }}
+          >
+            <span>
+              <strong className="mono">Arrows</strong> D-Pad ·{' '}
+              <strong className="mono">X</strong> A · <strong className="mono">Z</strong> B ·{' '}
+              <strong className="mono">Enter</strong> Start ·{' '}
+              <strong className="mono">Backspace</strong> Select ·{' '}
+              <strong className="mono">A / S</strong> L / R
+            </span>
+            {loadedSize > 0 && <span className="mono">{formatBytes(loadedSize)}</span>}
+          </div>
+        </>
+      )}
+
+      {(showTouchPad || isHandheldActive) && (
         <div className="touch-pad" aria-label="On-screen touch controls">
           <div className="touch-shoulders">
             <button
@@ -1042,7 +1513,6 @@ export function EmbeddedPlayer({
               onPointerDown={touchPress('L')}
               onPointerUp={touchRelease('L')}
               onPointerCancel={touchRelease('L')}
-              onPointerLeave={touchRelease('L')}
             >
               L
             </button>
@@ -1052,84 +1522,43 @@ export function EmbeddedPlayer({
               onPointerDown={touchPress('R')}
               onPointerUp={touchRelease('R')}
               onPointerCancel={touchRelease('R')}
-              onPointerLeave={touchRelease('R')}
             >
               R
             </button>
           </div>
           <div className="touch-main-row">
-            <div className="touch-dpad">
-              <div />
-              <button
-                type="button"
-                className="touch-btn"
-                aria-label="Up"
-                onPointerDown={touchPress('Up')}
-                onPointerUp={touchRelease('Up')}
-                onPointerCancel={touchRelease('Up')}
-                onPointerLeave={touchRelease('Up')}
-              >
-                ▲
-              </button>
-              <div />
-              <button
-                type="button"
-                className="touch-btn"
-                aria-label="Left"
-                onPointerDown={touchPress('Left')}
-                onPointerUp={touchRelease('Left')}
-                onPointerCancel={touchRelease('Left')}
-                onPointerLeave={touchRelease('Left')}
-              >
-                ◀
-              </button>
-              <div />
-              <button
-                type="button"
-                className="touch-btn"
-                aria-label="Right"
-                onPointerDown={touchPress('Right')}
-                onPointerUp={touchRelease('Right')}
-                onPointerCancel={touchRelease('Right')}
-                onPointerLeave={touchRelease('Right')}
-              >
-                ▶
-              </button>
-              <div />
-              <button
-                type="button"
-                className="touch-btn"
-                aria-label="Down"
-                onPointerDown={touchPress('Down')}
-                onPointerUp={touchRelease('Down')}
-                onPointerCancel={touchRelease('Down')}
-                onPointerLeave={touchRelease('Down')}
-              >
-                ▼
-              </button>
-              <div />
+            <div
+              ref={dpadZoneRef}
+              className="dpad-zone"
+              role="group"
+              aria-label="Directional Pad (slide thumb for directions and diagonals)"
+              onPointerDown={handleDpadPointerDown}
+              onPointerMove={handleDpadPointerMove}
+              onPointerUp={handleDpadPointerUp}
+              onPointerCancel={handleDpadPointerUp}
+            >
+              <div className={`dpad-arm dpad-up ${activeDpadDirs.has('Up') ? 'active' : ''}`}>▲</div>
+              <div className={`dpad-arm dpad-left ${activeDpadDirs.has('Left') ? 'active' : ''}`}>◀</div>
+              <div className="dpad-center" />
+              <div className={`dpad-arm dpad-right ${activeDpadDirs.has('Right') ? 'active' : ''}`}>▶</div>
+              <div className={`dpad-arm dpad-down ${activeDpadDirs.has('Down') ? 'active' : ''}`}>▼</div>
             </div>
-            <div className="touch-ab">
-              <button
-                type="button"
-                className="touch-btn touch-round-btn touch-b-btn"
-                onPointerDown={touchPress('B')}
-                onPointerUp={touchRelease('B')}
-                onPointerCancel={touchRelease('B')}
-                onPointerLeave={touchRelease('B')}
-              >
+            <div
+              ref={abZoneRef}
+              className="ab-zone"
+              role="group"
+              aria-label="B and A buttons (supports thumb-roll B+A)"
+              onPointerDown={handleAbPointerDown}
+              onPointerMove={handleAbPointerMove}
+              onPointerUp={handleAbPointerUp}
+              onPointerCancel={handleAbPointerUp}
+            >
+              <div className={`touch-btn touch-round-btn touch-b-pos ${activeAbBtns.has('B') ? 'active' : ''}`}>
                 B
-              </button>
-              <button
-                type="button"
-                className="touch-btn touch-round-btn"
-                onPointerDown={touchPress('A')}
-                onPointerUp={touchRelease('A')}
-                onPointerCancel={touchRelease('A')}
-                onPointerLeave={touchRelease('A')}
-              >
+              </div>
+              <div className={`touch-btn touch-round-btn touch-a-pos ${activeAbBtns.has('A') ? 'active' : ''}`}>
                 A
-              </button>
+              </div>
             </div>
           </div>
           <div className="touch-sys-row">
@@ -1139,7 +1568,6 @@ export function EmbeddedPlayer({
               onPointerDown={touchPress('Select')}
               onPointerUp={touchRelease('Select')}
               onPointerCancel={touchRelease('Select')}
-              onPointerLeave={touchRelease('Select')}
             >
               SELECT
             </button>
@@ -1149,7 +1577,6 @@ export function EmbeddedPlayer({
               onPointerDown={touchPress('Start')}
               onPointerUp={touchRelease('Start')}
               onPointerCancel={touchRelease('Start')}
-              onPointerLeave={touchRelease('Start')}
             >
               START
             </button>

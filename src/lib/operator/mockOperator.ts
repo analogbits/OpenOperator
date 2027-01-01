@@ -34,32 +34,84 @@ function makeCartridge(
   };
 }
 
+const GB_BOOT_LOGO = [
+  0xce, 0xed, 0x66, 0x66, 0xcc, 0x0d, 0x00, 0x0b, 0x03, 0x73, 0x00, 0x83, 0x00, 0x0c, 0x00, 0x0d,
+  0x00, 0x08, 0x11, 0x1f, 0x88, 0x89, 0x00, 0x0e, 0xdc, 0xcc, 0x6e, 0xe6, 0xdd, 0xdd, 0xd9, 0x99,
+  0xbb, 0xbb, 0x67, 0x63, 0x6e, 0x0e, 0xec, 0xcc, 0xdd, 0xdc, 0x99, 0x9f, 0xbb, 0xb9, 0x33, 0x3e,
+];
+
 function buildMockRom(preset: MockPreset, romSize: number): Uint8Array {
   const rom = new Uint8Array(romSize);
-  // Deterministic non-zero filler
-  for (let i = 0; i < rom.length; i++) rom[i] = (i * 31 + 17) & 0xff;
 
-  if (preset === 'pokemon-crystal') {
-    const title = 'PM_CRYSTAL';
-    for (let i = 0; i < title.length; i++) rom[0x134 + i] = title.charCodeAt(i);
-    const code = 'BYTE';
-    for (let i = 0; i < 4; i++) rom[0x13f + i] = code.charCodeAt(i);
-    rom[0x143] = 0xc0; // GBC only
-    rom[0x144] = 0x30;
-    rom[0x145] = 0x31;
-    rom[0x147] = 0x10; // MBC3+TIMER+RAM+BATTERY
-  } else if (preset === 'pocket-camera') {
-    const title = 'GAMEBOYCAMERA';
-    for (let i = 0; i < title.length; i++) rom[0x134 + i] = title.charCodeAt(i);
-    rom[0x143] = 0x00; // DMG
-    rom[0x147] = 0xfc; // POCKET CAMERA
+  if (preset === 'pokemon-crystal' || preset === 'pocket-camera') {
+    // Entry point at 0x0100: NOP; JP 0x0150
+    rom.set([0x00, 0xc3, 0x50, 0x01], 0x0100);
+    rom.set(GB_BOOT_LOGO, 0x0104);
+
+    if (preset === 'pokemon-crystal') {
+      const title = 'PM_CRYSTAL';
+      for (let i = 0; i < title.length; i++) rom[0x134 + i] = title.charCodeAt(i);
+      const code = 'BYTE';
+      for (let i = 0; i < 4; i++) rom[0x13f + i] = code.charCodeAt(i);
+      rom[0x143] = 0xc0; // GBC only
+      rom[0x144] = 0x30;
+      rom[0x145] = 0x31;
+      rom[0x147] = 0x10; // MBC3+TIMER+RAM+BATTERY
+      rom[0x148] = 0x06; // 2 MiB ROM
+      rom[0x149] = 0x03; // 32 KiB SRAM
+    } else {
+      const title = 'GAMEBOYCAMERA';
+      for (let i = 0; i < title.length; i++) rom[0x134 + i] = title.charCodeAt(i);
+      rom[0x143] = 0x00; // DMG
+      rom[0x147] = 0xfc; // POCKET CAMERA
+      rom[0x148] = 0x05; // 1 MiB ROM
+      rom[0x149] = 0x04; // 128 KiB SRAM
+    }
+
+    // Minimal valid Z80 loop at 0x0150 that paints an LCD test pattern & idles cleanly
+    rom.set(
+      [
+        0xf3, // DI
+        0xe0, 0x40, // LDH ($FF40), A (safe LCD state)
+        0x3e, 0xe4, // LD A, $E4 (BGP palette)
+        0xe0, 0x47, // LDH ($FF47), A
+        0x3e, 0x91, // LD A, $91 (LCD on, BG on)
+        0xe0, 0x40, // LDH ($FF40), A
+        0x76, // HALT
+        0x00, // NOP
+        0x18, 0xfc, // JR -4
+      ],
+      0x0150
+    );
+
+    // Header complement checksum at 0x014D
+    let hdrChk = 0;
+    for (let i = 0x0134; i <= 0x014c; i++) {
+      hdrChk = (hdrChk - rom[i] - 1) & 0xff;
+    }
+    rom[0x014d] = hdrChk;
+
+    // 16-bit big-endian global checksum at 0x014E..0x014F
+    let globalSum = 0;
+    for (let i = 0; i < rom.length; i++) {
+      if (i !== 0x014e && i !== 0x014f) globalSum = (globalSum + rom[i]) & 0xffff;
+    }
+    rom[0x014e] = (globalSum >> 8) & 0xff;
+    rom[0x014f] = globalSum & 0xff;
   } else {
+    // Valid GBA ARM entry branch (`b .` = 0xEAFFFFFE) + header complement checksum
+    rom.set([0xfe, 0xff, 0xff, 0xea], 0x00);
+    rom.set(GB_BOOT_LOGO, 0x04);
     const title = 'POKEMON EMER';
     for (let i = 0; i < title.length; i++) rom[0xa0 + i] = title.charCodeAt(i);
     const code = 'BPEE';
     for (let i = 0; i < 4; i++) rom[0xac + i] = code.charCodeAt(i);
     rom[0xb0] = 0x30;
     rom[0xb1] = 0x31;
+    rom[0xb2] = 0x96; // Fixed GBA header signature
+    let gbaChk = 0;
+    for (let i = 0xa0; i <= 0xbc; i++) gbaChk = (gbaChk - rom[i]) & 0xff;
+    rom[0xbd] = (gbaChk - 0x19) & 0xff;
   }
 
   return rom;

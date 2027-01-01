@@ -93,23 +93,27 @@ export function ConnectionBar({
                 </button>
               ) : (
                 <>
-                  <button
-                    className="primary"
-                    onClick={onConnectWebUSB}
-                    disabled={busy}
-                    title="Recommended: direct high-speed WebUSB bulk transfer (FW 10.1.0+ vendor interface)"
-                  >
-                    <Usb size={15} />
-                    Connect (WebUSB)
-                  </button>
-                  <button
-                    onClick={onConnectWebSerial}
-                    disabled={busy}
-                    title="Web Serial CDC fallback (4 KiB burst-paced to prevent macOS TTY buffer drops)"
-                  >
-                    <PlugZap size={15} />
-                    Web Serial
-                  </button>
+                  {(typeof navigator === 'undefined' || 'usb' in navigator) && (
+                    <button
+                      className="primary"
+                      onClick={onConnectWebUSB}
+                      disabled={busy}
+                      title="Recommended: direct high-speed WebUSB bulk transfer (Desktop & Android USB-C)"
+                    >
+                      <Usb size={15} />
+                      Connect (WebUSB)
+                    </button>
+                  )}
+                  {(typeof navigator === 'undefined' || 'serial' in navigator) && (
+                    <button
+                      onClick={onConnectWebSerial}
+                      disabled={busy}
+                      title="Web Serial CDC fallback (4 KiB burst-paced to prevent macOS TTY buffer drops)"
+                    >
+                      <PlugZap size={15} />
+                      Web Serial
+                    </button>
+                  )}
                 </>
               )}
               <select
