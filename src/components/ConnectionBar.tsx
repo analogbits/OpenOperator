@@ -93,13 +93,22 @@ export function ConnectionBar({
                 </button>
               ) : (
                 <>
-                  <button className="primary" onClick={onConnectWebUSB} disabled={busy}>
-                    <Usb size={15} />
-                    Connect WebUSB
-                  </button>
-                  <button onClick={onConnectWebSerial} disabled={busy}>
+                  <button
+                    className="primary"
+                    onClick={onConnectWebSerial}
+                    disabled={busy}
+                    title="Recommended in Chrome / Edge / Brave on macOS, Windows, and Linux (FW 10.1.0+)"
+                  >
                     <PlugZap size={15} />
-                    Web Serial
+                    Connect (Web Serial)
+                  </button>
+                  <button
+                    onClick={onConnectWebUSB}
+                    disabled={busy}
+                    title="Direct WebUSB vendor interface (requires firmware with WebUSB vendor interface)"
+                  >
+                    <Usb size={15} />
+                    WebUSB
                   </button>
                 </>
               )}

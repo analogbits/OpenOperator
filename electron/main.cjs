@@ -51,8 +51,17 @@ function handleUnexpectedDisconnect(err) {
 async function loadOpsdk() {
   if (!opsdkModule || !opsdkNodeModule) {
     const sdkDir = path.join(__dirname, '..', 'vendor', 'opsdk', 'dist');
-    opsdkModule = await import(pathToFileURL(path.join(sdkDir, 'index.js')).href);
-    opsdkNodeModule = await import(pathToFileURL(path.join(sdkDir, 'node.js')).href);
+    const vendorIndex = path.join(sdkDir, 'index.js');
+    const vendorNode = path.join(sdkDir, 'node.js');
+    if (fs.existsSync(vendorIndex) && fs.existsSync(vendorNode)) {
+      opsdkModule = await import(pathToFileURL(vendorIndex).href);
+      opsdkNodeModule = await import(pathToFileURL(vendorNode).href);
+    } else {
+      const cleanRoomBundle = pathToFileURL(path.join(__dirname, 'cleanRoomNode.mjs')).href;
+      const mod = await import(cleanRoomBundle);
+      opsdkModule = mod;
+      opsdkNodeModule = mod;
+    }
   }
   return { sdk: opsdkModule, nodeSdk: opsdkNodeModule };
 }
@@ -178,6 +187,31 @@ async function createWindow() {
     },
   });
 
+  // Auto-authorize Epilogue Operator USB / Serial devices for Web Serial fallback (e.g. Windows without POSIX tty)
+  const OPERATOR_VID = 0x16d0;
+  const OPERATOR_PIDS = new Set([0x123d, 0x123e, 0x134d]);
+  const ses = mainWindow.webContents.session;
+  ses.setSerialPortPermissionHandler?.((details) => {
+    const vid = Number(details.port?.vendorId);
+    const pid = Number(details.port?.productId);
+    return vid === OPERATOR_VID && OPERATOR_PIDS.has(pid);
+  });
+  ses.setDevicePermissionHandler?.((details) => {
+    if (details.deviceType !== 'serial' && details.deviceType !== 'usb') return false;
+    const vid = Number(details.device?.vendorId);
+    const pid = Number(details.device?.productId);
+    return vid === OPERATOR_VID && OPERATOR_PIDS.has(pid);
+  });
+  ses.on('select-serial-port', (event, portList, _webContents, callback) => {
+    event.preventDefault();
+    const match = (portList || []).find((p) => {
+      const vid = parseInt(String(p.vendorId || ''), 16) || Number(p.vendorId);
+      const pid = parseInt(String(p.productId || ''), 16) || Number(p.productId);
+      return vid === OPERATOR_VID && OPERATOR_PIDS.has(pid);
+    });
+    callback(match ? match.portId : '');
+  });
+
   // Open explicit external lookup links in the user's default browser (app itself stays 100% offline)
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://')) {
@@ -212,7 +246,7 @@ ipcMain.handle('op:connect', async (_event, portPath) => {
     activeSession = false;
   }
 
-  const op = await nodeSdk.openNodeSerial(portPath || undefined);
+  const op = await nodeSdk.openNodeSerial(portPath ? { path: portPath } : {});
   await op.ping();
   const info = await op.info();
   if (info.protocolVersion !== sdk.PROTOCOL_VERSION) {

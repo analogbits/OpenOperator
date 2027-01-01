@@ -131,3 +131,67 @@ test('CleanRoomOperator writeSave() waits for PROCEED and uploads 64-byte chunks
   assert.ok(uploadBytes.slice(100, 128).every((b) => b === 0xff));
   await op.close();
 });
+
+test('CleanRoomOperator abort() sends real EPIABORT frame and retries read-only op once on stale reply', async () => {
+  const t = new FakeByteTransport();
+  let pingCalls = 0;
+
+  t.onWrite = (pkt) => {
+    // EPIABORT magic: 45 50 49 41 42 4f 52 54
+    if (pkt[0] === 0x45 && pkt[1] === 0x50 && pkt[2] === 0x49 && pkt[3] === 0x41) {
+      assert.equal(pkt[8], 0x45 ^ 0xff);
+      return;
+    }
+    if (pkt[0] === Op.PING) {
+      pingCalls++;
+      const reqId = pkt[0x3b];
+      const challenge = pkt[0x0a];
+      if (pingCalls === 1) {
+        // Stale non-READY packet left over on the wire
+        t.push(new Uint8Array(PKT_SIZE).fill(0xaa));
+      } else {
+        const data = new Uint8Array(PKT_SIZE);
+        data[0] = ~challenge & 0xff;
+        t.push(makeReply(0x00, Op.PING, Status.OK, reqId));
+        t.push(data);
+        t.push(makeReply(0x01, Op.PING, Status.OK, reqId));
+      }
+    }
+  };
+
+  const op = new CleanRoomOperator(t);
+  await op.ping(0x5a);
+  assert.equal(pingCalls, 2);
+  await op.close();
+});
+
+test('CleanRoomOperator.openSerialPort reuses or closes previously opened SerialPort cleanly', async () => {
+  let openCount = 0;
+  let closeCount = 0;
+  const fakePort = {
+    readable: new ReadableStream<Uint8Array>({ start() {} }) as ReadableStream<Uint8Array> | null,
+    writable: new WritableStream<Uint8Array>({ write() {} }) as WritableStream<Uint8Array> | null,
+    async open() {
+      if (this.readable) throw new Error("Failed to execute 'open' on 'SerialPort': The port is already open.");
+      openCount++;
+      this.readable = new ReadableStream<Uint8Array>({ start() {} });
+      this.writable = new WritableStream<Uint8Array>({ write() {} });
+    },
+    async close() {
+      closeCount++;
+      this.readable = null;
+      this.writable = null;
+    },
+  };
+
+  // Port starts already open (unlocked) — should attach without throwing "The port is already open."
+  const op1 = await CleanRoomOperator.openSerialPort(fakePort);
+  assert.equal(openCount, 0);
+
+  // Re-opening the same port while op1 holds locks should close op1 first and reopen cleanly
+  const op2 = await CleanRoomOperator.openSerialPort(fakePort);
+  assert.equal(closeCount, 1);
+  assert.equal(openCount, 1);
+  await op1.close();
+  await op2.close();
+});

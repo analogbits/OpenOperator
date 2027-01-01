@@ -71,16 +71,18 @@ interface UsbApiLike {
 interface SerialPortLike {
   readable: ReadableStream<Uint8Array> | null;
   writable: WritableStream<Uint8Array> | null;
+  getInfo?: () => { usbVendorId?: number; usbProductId?: number };
   open(opts: { baudRate: number; bufferSize: number }): Promise<void>;
   close(): Promise<void>;
 }
 
 interface SerialApiLike {
+  getPorts?: () => Promise<SerialPortLike[]>;
   requestPort(opts: { filters: Array<{ usbVendorId: number; usbProductId: number }> }): Promise<SerialPortLike>;
 }
 
 const UNSTABLE_SIG = [0x55, 0xde, 0xc0, 0xde, 0xdb, 0xa1, 0x1a, 0xd5];
-const ABORT_SIG = [0x41, 0x42, 0x4f, 0x52, 0x54, 0x21, 0x21, 0x21]; // "ABORT!!!"
+const ABORT_SIG = [0x45, 0x50, 0x49, 0x41, 0x42, 0x4f, 0x52, 0x54]; // "EPIABORT"
 const ERROR_SIG = [0x55, 0xaa];
 const REPLY_READY = 0x00;
 const REPLY_DONE = 0x01;
@@ -89,6 +91,11 @@ const USB_VENDOR_CLASS = 0xff;
 const USB_READS_IN_FLIGHT = 8;
 const USB_READ_SIZE = 65536;
 const STALE_QUIET_MS = 300;
+const CRC_BASE_MS = 5000;
+const CRC_MS_PER_KIB = 10;
+
+const activeSerialTransports = new WeakMap<object, WebSerialByteTransport>();
+const activeUsbTransports = new WeakMap<object, WebUSBByteTransport>();
 
 function hexPreview(bytes: Uint8Array, count = 8): string {
   return Array.from(bytes.subarray(0, count))
@@ -235,25 +242,18 @@ class ByteStream {
 }
 
 class WebSerialByteTransport implements ByteTransport {
-  private readonly port: {
-    readable: ReadableStream<Uint8Array> | null;
-    writable: WritableStream<Uint8Array> | null;
-    close(): Promise<void>;
-  };
+  private readonly port: SerialPortLike;
   private reader: ReadableStreamDefaultReader<Uint8Array>;
   private readonly writer: WritableStreamDefaultWriter<Uint8Array>;
 
-  constructor(port: {
-    readable: ReadableStream<Uint8Array> | null;
-    writable: WritableStream<Uint8Array> | null;
-    close(): Promise<void>;
-  }) {
+  constructor(port: SerialPortLike) {
     if (!port.readable || !port.writable) {
       throw new ProtocolError('Serial port streams unavailable', { code: 'io' });
     }
     this.port = port;
     this.reader = port.readable.getReader();
     this.writer = port.writable.getWriter();
+    activeSerialTransports.set(port, this);
   }
 
   async write(data: Uint8Array): Promise<void> {
@@ -274,10 +274,19 @@ class WebSerialByteTransport implements ByteTransport {
   }
 
   async close(): Promise<void> {
+    activeSerialTransports.delete(this.port);
     try {
       await this.reader.cancel().catch(() => {});
       this.reader.releaseLock();
+    } catch {
+      // Ignore reader unlock failures
+    }
+    try {
       this.writer.releaseLock();
+    } catch {
+      // Ignore writer unlock failures
+    }
+    try {
       await this.port.close();
     } catch {
       // Ignore close failures
@@ -300,6 +309,7 @@ class WebUSBByteTransport implements ByteTransport {
     this.iface = iface;
     this.inEp = inEp;
     this.outEp = outEp;
+    activeUsbTransports.set(device, this);
     for (let i = 0; i < USB_READS_IN_FLIGHT; i++) this.queueRead();
   }
 
@@ -313,27 +323,48 @@ class WebUSBByteTransport implements ByteTransport {
   }
 
   static async open(device: UsbDeviceLike): Promise<WebUSBByteTransport> {
+    const existing = activeUsbTransports.get(device);
+    if (existing) {
+      await existing.close().catch(() => {});
+    }
     await device.open();
-    if (!device.configuration) await device.selectConfiguration(1);
-    const iface = device.configuration?.interfaces.find(
-      (i) => i.alternates[0]?.interfaceClass === USB_VENDOR_CLASS
-    );
-    if (!iface) {
-      await device.close().catch(() => {});
-      throw new ProtocolError(
-        'This Operator firmware has no WebUSB interface — update firmware or use Web Serial.',
-        { code: 'unavailable' }
+    try {
+      if (!device.configuration) await device.selectConfiguration(1);
+      const iface = device.configuration?.interfaces.find(
+        (i) => i.alternates[0]?.interfaceClass === USB_VENDOR_CLASS
       );
+      if (!iface) {
+        await device.close().catch(() => {});
+        throw new ProtocolError(
+          'This Operator firmware has no WebUSB interface — click "Connect (Web Serial)" instead.',
+          { code: 'unavailable' }
+        );
+      }
+      try {
+        await device.claimInterface(iface.interfaceNumber);
+      } catch (claimErr) {
+        await device.close().catch(() => {});
+        const detail = claimErr instanceof Error ? claimErr.message : String(claimErr);
+        throw new ProtocolError(
+          `Unable to claim WebUSB interface (${detail}) — click "Connect (Web Serial)" instead, and make sure OpenOperator Desktop / Epilogue Playback are closed.`,
+          { code: 'io', cause: claimErr }
+        );
+      }
+      const eps = iface.alternates[0].endpoints;
+      const inEp = eps.find((e) => e.direction === 'in');
+      const outEp = eps.find((e) => e.direction === 'out');
+      if (!inEp || !outEp) {
+        await device.releaseInterface?.(iface.interfaceNumber).catch(() => {});
+        await device.close().catch(() => {});
+        throw new ProtocolError('WebUSB interface has no bulk IN/OUT endpoints.', { code: 'io' });
+      }
+      return new WebUSBByteTransport(device, iface.interfaceNumber, inEp.endpointNumber, outEp.endpointNumber);
+    } catch (err) {
+      if (!(err instanceof ProtocolError)) {
+        await device.close().catch(() => {});
+      }
+      throw err;
     }
-    await device.claimInterface(iface.interfaceNumber);
-    const eps = iface.alternates[0].endpoints;
-    const inEp = eps.find((e) => e.direction === 'in');
-    const outEp = eps.find((e) => e.direction === 'out');
-    if (!inEp || !outEp) {
-      await device.close().catch(() => {});
-      throw new ProtocolError('WebUSB interface has no bulk IN/OUT endpoints.', { code: 'io' });
-    }
-    return new WebUSBByteTransport(device, iface.interfaceNumber, inEp.endpointNumber, outEp.endpointNumber);
   }
 
   async write(data: Uint8Array): Promise<void> {
@@ -361,6 +392,7 @@ class WebUSBByteTransport implements ByteTransport {
 
   async close(): Promise<void> {
     this.closed = true;
+    activeUsbTransports.delete(this.device);
     try {
       await this.device.releaseInterface?.(this.iface).catch(() => {});
       await this.device.close();
@@ -390,7 +422,7 @@ export class CleanRoomOperator {
   static async requestUsbDevice(): Promise<CleanRoomOperator> {
     const usb = (navigator as Navigator & { usb?: UsbApiLike }).usb;
     if (!usb) {
-      throw new ProtocolError('WebUSB is unavailable (use Chromium or Desktop app).', {
+      throw new ProtocolError('WebUSB is unavailable (use Chrome, Edge, Brave, or the Desktop app).', {
         code: 'unavailable',
       });
     }
@@ -399,10 +431,39 @@ export class CleanRoomOperator {
     return new CleanRoomOperator(await WebUSBByteTransport.open(device));
   }
 
+  static async openSerialPort(port: SerialPortLike): Promise<CleanRoomOperator> {
+    const existing = activeSerialTransports.get(port);
+    if (existing) {
+      await existing.close().catch(() => {});
+    }
+    const alreadyOpen = Boolean(port.readable && port.writable);
+    if (alreadyOpen && (port.readable?.locked || port.writable?.locked)) {
+      await port.close().catch(() => {});
+    }
+    if (!port.readable || !port.writable) {
+      try {
+        await port.open({ baudRate: BAUD_RATE, bufferSize: 1 << 20 });
+      } catch (openErr) {
+        const msg = openErr instanceof Error ? openErr.message : String(openErr);
+        if (/already open/i.test(msg) && port.readable && port.writable && !port.readable.locked && !port.writable.locked) {
+          // Safe to attach to the already-open unlocked port in this tab
+        } else if (/failed to open serial port/i.test(msg)) {
+          throw new ProtocolError(
+            'Failed to open serial port — make sure OpenOperator Desktop, Epilogue Playback, and other browser tabs using the GB Operator are closed.',
+            { code: 'io', cause: openErr }
+          );
+        } else {
+          throw openErr;
+        }
+      }
+    }
+    return new CleanRoomOperator(new WebSerialByteTransport(port));
+  }
+
   static async requestPort(): Promise<CleanRoomOperator> {
     const serial = (navigator as Navigator & { serial?: SerialApiLike }).serial;
     if (!serial) {
-      throw new ProtocolError('Web Serial is unavailable (use Chromium or Desktop app).', {
+      throw new ProtocolError('Web Serial is unavailable (use Chrome, Edge, Brave, or the Desktop app).', {
         code: 'unavailable',
       });
     }
@@ -411,8 +472,7 @@ export class CleanRoomOperator {
       usbProductId,
     }));
     const port = await serial.requestPort({ filters });
-    await port.open({ baudRate: BAUD_RATE, bufferSize: 1 << 20 });
-    return new CleanRoomOperator(new WebSerialByteTransport(port));
+    return CleanRoomOperator.openSerialPort(port);
   }
 
   async abort(): Promise<void> {
@@ -430,6 +490,23 @@ export class CleanRoomOperator {
     return run;
   }
 
+  private async readExact(count: number, timeoutMs: number): Promise<Uint8Array> {
+    try {
+      return await this.stream.readExact(count, timeoutMs);
+    } catch (err) {
+      if (err instanceof ProtocolError) {
+        if (err.code === 'timeout') {
+          this.stale = true;
+        }
+        if (err.lost) {
+          this.stale = true;
+          await this.abort().catch(() => {});
+        }
+      }
+      throw err;
+    }
+  }
+
   private async transact(
     opts: {
       op: number;
@@ -441,6 +518,7 @@ export class CleanRoomOperator {
       expect?: number;
       upload?: Uint8Array;
       doneTimeoutMs?: number;
+      skipWaitMs?: number;
       onProgress?: ProgressCallback;
     },
     retried = false
@@ -472,7 +550,7 @@ export class CleanRoomOperator {
     await this.transport.write(cmd);
 
     // Wait for READY packet
-    const ready = await this.stream.readExact(PKT_SIZE, 3000);
+    const ready = await this.readExact(PKT_SIZE, 3000);
     if (!isReplyHeader(ready, REPLY_READY, opts.op)) {
       await this.abort().catch(() => {});
       await this.stream.drain(STALE_QUIET_MS);
@@ -481,7 +559,9 @@ export class CleanRoomOperator {
       }
       this.stale = true;
       throw new ProtocolError(
-        `${opName(opts.op)}: unexpected reply header [${hexPreview(ready)}]`,
+        READ_ONLY_OPS.has(opts.op)
+          ? `${opName(opts.op)}: unexpected reply header [${hexPreview(ready)}]`
+          : `${opName(opts.op)}: unexpected reply header [${hexPreview(ready)}]; command was not re-sent (verify device state before retrying)`,
         {
           code: 'protocol',
           op: opts.op,
@@ -493,7 +573,7 @@ export class CleanRoomOperator {
 
     // Upload payload if requested (e.g., SAVE_WRITE, RTC_WRITE)
     if (opts.upload) {
-      const ack = await this.stream.readExact(PKT_SIZE, DEFAULT_TIMEOUT_MS);
+      const ack = await this.readExact(PKT_SIZE, DEFAULT_TIMEOUT_MS);
       if (isReplyHeader(ack, REPLY_DONE, opts.op)) {
         done = ack;
       } else if (!isReplyHeader(ack, REPLY_PROCEED, opts.op)) {
@@ -521,9 +601,12 @@ export class CleanRoomOperator {
     const expect = opts.expect ?? 0;
     const out = expect ? new Uint8Array(expect) : new Uint8Array(0);
     let got = 0;
-    const dataWait = opts.doneTimeoutMs && expect <= PKT_SIZE ? opts.doneTimeoutMs : DEFAULT_TIMEOUT_MS;
+    const dataWait =
+      opts.doneTimeoutMs && expect <= PKT_SIZE
+        ? opts.doneTimeoutMs
+        : DEFAULT_TIMEOUT_MS + (opts.skipWaitMs ?? 0);
     while (!done && got < expect) {
-      const pkt = await this.stream.readExact(PKT_SIZE, dataWait);
+      const pkt = await this.readExact(PKT_SIZE, dataWait);
       if (isDonePacket(pkt, opts.op)) {
         done = pkt;
         break;
@@ -540,12 +623,12 @@ export class CleanRoomOperator {
     if (!done) {
       const doneWait = opts.doneTimeoutMs ?? DEFAULT_TIMEOUT_MS;
       for (;;) {
-        const head = await this.stream.readExact(CMD_SIZE, doneWait);
+        const head = await this.readExact(CMD_SIZE, doneWait);
         if (head[0] === ERROR_SIG[0] && head[1] === ERROR_SIG[1]) {
           deviceError = head[2];
           continue;
         }
-        const rest = await this.stream.readExact(PKT_SIZE - CMD_SIZE, DEFAULT_TIMEOUT_MS);
+        const rest = await this.readExact(PKT_SIZE - CMD_SIZE, DEFAULT_TIMEOUT_MS);
         const pkt = new Uint8Array(PKT_SIZE);
         pkt.set(head);
         pkt.set(rest, CMD_SIZE);
@@ -597,7 +680,13 @@ export class CleanRoomOperator {
 
   async ping(challenge = 0x5a): Promise<void> {
     const { got, data } = await this.run({ op: Op.PING, data: [challenge], expect: 1 });
-    if (!got || data[0] !== (~challenge & 0xff)) {
+    if (!got) {
+      throw new ProtocolError('PING: firmware does not support protocol v1 (update to 10.1.0+)', {
+        status: Status.UNKNOWN_COMMAND,
+        op: Op.PING,
+      });
+    }
+    if (data[0] !== (~challenge & 0xff)) {
       throw new ProtocolError('PING: invalid device response', { code: 'protocol', op: Op.PING });
     }
   }
@@ -656,8 +745,15 @@ export class CleanRoomOperator {
     await this.run({ op: Op.SESSION_END });
   }
 
-  private async range(op: number, cart: Cartridge, offset: number, length: number, crc: boolean) {
-    if (offset % ALIGN || length % ALIGN || length <= 0) {
+  private async range(
+    op: number,
+    cart: Cartridge,
+    offset: number,
+    length: number,
+    crc: boolean,
+    onProgress?: ProgressCallback
+  ) {
+    if (offset < 0 || offset % ALIGN || length % ALIGN || length <= 0) {
       throw new ProtocolError(`offset and length must be positive multiples of ${ALIGN}`, {
         code: 'argument',
         op,
@@ -673,7 +769,9 @@ export class CleanRoomOperator {
       saveSize: cart.saveSize,
       data: args,
       expect: crc ? 4 : length,
-      doneTimeoutMs: crc ? 5000 + Math.ceil((offset + length) / 1024) * 10 : DEFAULT_TIMEOUT_MS,
+      ...(crc ? { doneTimeoutMs: CRC_BASE_MS + Math.ceil((offset + length) / 1024) * CRC_MS_PER_KIB } : {}),
+      skipWaitMs: Math.ceil(offset / 1024) * CRC_MS_PER_KIB,
+      onProgress,
     });
     if (got < (crc ? 4 : length)) {
       throw new ProtocolError(`${opName(op)}: short stream`, { code: 'protocol', op });
@@ -681,10 +779,13 @@ export class CleanRoomOperator {
     return crc ? readU32LE(data, 0) : data;
   }
 
-  async readRom(cart: Cartridge, options: { offset?: number; length?: number } = {}): Promise<Uint8Array> {
+  async readRom(
+    cart: Cartridge,
+    options: { offset?: number; length?: number; onProgress?: ProgressCallback } = {}
+  ): Promise<Uint8Array> {
     const offset = options.offset ?? 0;
     const length = options.length ?? cart.romSize - offset;
-    return (await this.range(Op.ROM_READ, cart, offset, length, false)) as Uint8Array;
+    return (await this.range(Op.ROM_READ, cart, offset, length, false, options.onProgress)) as Uint8Array;
   }
 
   async romCrc32(cart: Cartridge, options: { offset?: number; length?: number } = {}): Promise<number> {
@@ -693,18 +794,27 @@ export class CleanRoomOperator {
     return (await this.range(Op.ROM_CRC32, cart, offset, length, true)) as number;
   }
 
-  async readSave(cart: Cartridge): Promise<Uint8Array> {
+  async readSave(
+    cart: Cartridge,
+    options: { offset?: number; length?: number; onProgress?: ProgressCallback } = {}
+  ): Promise<Uint8Array> {
+    const offset = options.offset ?? 0;
+    if (options.length !== undefined) {
+      return (await this.range(Op.SAVE_READ, cart, offset, options.length, false, options.onProgress)) as Uint8Array;
+    }
     const size = cart.saveSize;
     const aligned = Math.ceil(size / ALIGN) * ALIGN;
-    const data = (await this.range(Op.SAVE_READ, cart, 0, aligned, false)) as Uint8Array;
-    return data.subarray(0, size);
+    const data = (await this.range(Op.SAVE_READ, cart, offset, aligned - offset, false, options.onProgress)) as Uint8Array;
+    return data.subarray(0, Math.max(0, size - offset));
   }
 
-  async saveCrc32(cart: Cartridge): Promise<number> {
-    if (cart.saveSize % ALIGN !== 0) {
-      return crc32(await this.readSave(cart));
+  async saveCrc32(cart: Cartridge, options: { offset?: number; length?: number } = {}): Promise<number> {
+    const offset = options.offset ?? 0;
+    if (options.length === undefined && cart.saveSize % ALIGN !== 0) {
+      return crc32(await this.readSave(cart, { offset }));
     }
-    return (await this.range(Op.SAVE_CRC32, cart, 0, cart.saveSize, true)) as number;
+    const length = options.length ?? cart.saveSize - offset;
+    return (await this.range(Op.SAVE_CRC32, cart, offset, length, true)) as number;
   }
 
   async writeSave(
@@ -732,6 +842,46 @@ export class CleanRoomOperator {
     const upload = new Uint8Array(RTC_SIZE);
     upload.set(raw.subarray(0, RTC_SIZE));
     await this.run({ op: Op.RTC_WRITE, saveChip: cart?.saveChip ?? 0, upload, doneTimeoutMs: 10000 });
+  }
+
+  async setLed(
+    led: {
+      primary: readonly [number, number, number];
+      secondary?: readonly [number, number, number];
+      colorEffect?: number;
+      colorDuty?: number;
+      lightEffect?: number;
+      lightDuty?: number;
+      offset?: number;
+      periodMs?: number;
+    }
+  ): Promise<void> {
+    const b = new Uint8Array(32);
+    b[0] = Op.LED_SET;
+    [led.primary, led.secondary ?? led.primary].forEach((color, c) => {
+      const lin = color.map((v) => Math.pow(v / 255, 2.2));
+      const fields = [...lin, Math.pow(lin[0] + lin[1] + lin[2], 1 / 2.2)];
+      fields.forEach((v, i) => {
+        const fx = Math.trunc(v * 65536);
+        const o = 0x01 + c * 12 + i * 3;
+        b[o] = fx & 0xff;
+        b[o + 1] = (fx >> 8) & 0xff;
+        b[o + 2] = (fx >> 16) & 0xff;
+      });
+    });
+    b[0x19] = led.colorEffect ?? 0x10;
+    b[0x1a] = led.colorDuty ?? 0;
+    b[0x1b] = led.lightEffect ?? 0x10;
+    b[0x1c] = led.lightDuty ?? 100;
+    b[0x1d] = led.offset ?? 0;
+    const period = led.periodMs ?? 1000;
+    b[0x1e] = period & 0xff;
+    b[0x1f] = (period >> 8) & 0xff;
+    await this.run({ op: Op.LED_SET, data: b });
+  }
+
+  async releaseLed(): Promise<void> {
+    await this.run({ op: Op.LED_RELEASE });
   }
 
   async cameraStart(): Promise<void> {

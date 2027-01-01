@@ -239,6 +239,21 @@ export default function App() {
     });
   }, [desktopBridge, handleUnexpectedDisconnect]);
 
+  // Browser & Desktop: release open Web Serial / WebUSB handles when tab reloads or closes
+  useEffect(() => {
+    const releaseOnHide = () => {
+      const current = clientRef.current;
+      if (current) {
+        clientRef.current = null;
+        void current.disconnect().catch(() => {});
+      }
+    };
+    window.addEventListener('pagehide', releaseOnHide);
+    return () => {
+      window.removeEventListener('pagehide', releaseOnHide);
+    };
+  }, []);
+
   const loadCoverForFolder = useCallback(
     async (
       gameFolder: string,
@@ -408,11 +423,25 @@ export default function App() {
       if (!silent) setErrorBanner(null);
       setBusy(true);
       try {
+        if (clientRef.current) {
+          const prev = clientRef.current;
+          clientRef.current = null;
+          await prev.disconnect().catch(() => {});
+        }
         let client: OpenOperatorClient;
         if (mode === 'desktop' && desktopBridge) {
-          const adapter = new DesktopOperator(desktopBridge);
-          await adapter.connect();
-          client = await OpenOperatorClient.fromOperator(adapter, 'Native USB Serial', pushLog);
+          try {
+            const adapter = new DesktopOperator(desktopBridge);
+            await adapter.connect();
+            client = await OpenOperatorClient.fromOperator(adapter, 'Native USB Serial', pushLog);
+          } catch (desktopErr) {
+            const msg = desktopErr instanceof Error ? desktopErr.message : String(desktopErr);
+            if (/tty backend supports macOS and Linux|serialport/i.test(msg) && 'serial' in navigator) {
+              client = await OpenOperatorClient.connectWebSerial(pushLog);
+            } else {
+              throw desktopErr;
+            }
+          }
         } else if (mode === 'webusb') {
           client = await OpenOperatorClient.connectWebUSB(pushLog);
         } else if (mode === 'serial') {
@@ -1432,9 +1461,9 @@ export default function App() {
       {isBrowserUnsupported && (
         <div className="banner warn">
           <span>
-            This browser does not support WebUSB or Web Serial (e.g. Safari). Use{' '}
-            <strong>Google Chrome / Edge / Brave</strong>, or launch the standalone{' '}
-            <strong>OpenOperator Desktop App</strong>.
+            This browser does not support Web Serial or WebUSB for physical GB Operator hardware (e.g. Safari or iOS). Use{' '}
+            <strong>Google Chrome / Edge / Brave</strong> on desktop for USB hardware, or use{' '}
+            <strong>Play In App (mGBA) → Open ROM</strong> / <strong>Simulate</strong> right here.
           </span>
         </div>
       )}

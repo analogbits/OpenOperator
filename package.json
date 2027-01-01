@@ -3,12 +3,18 @@
   "version": "0.3.0",
   "private": true,
   "license": "MIT",
+  "author": {
+    "name": "analogbits",
+    "email": "analogbits@users.noreply.github.com"
+  },
+  "homepage": "https://github.com/analogbits/OpenOperator",
   "description": "100% open-source, offline-first standalone GB Operator companion with a clean-room serial/USB transport and embedded mGBA — no accounts, no telemetry, no cloud.",
   "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && npm run build:electron-bridge",
+    "build:electron-bridge": "esbuild src/lib/operator/nodeCleanRoom.ts --bundle --platform=node --format=esm --outfile=electron/cleanRoomNode.mjs",
     "preview": "vite preview --host 127.0.0.1",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test src/lib/operator/__tests__/*.test.ts",
@@ -58,6 +64,7 @@
     },
     "linux": {
       "category": "Game",
+      "maintainer": "analogbits <analogbits@users.noreply.github.com>",
       "target": ["AppImage", "deb"]
     }
   }

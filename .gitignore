@@ -4,6 +4,7 @@ node_modules/
 # Build outputs
 dist/
 release/
+electron/cleanRoomNode.mjs
 
 # Vendored third-party SDK (check vendor/opsdk/LICENSE before redistributing)
 vendor/opsdk/
