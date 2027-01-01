@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+release/
+
+# Vendored third-party SDK (check vendor/opsdk/LICENSE before redistributing)
+vendor/opsdk/
+
+# OS / Editor
+.DS_Store
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Logs & temp
+*.log
+npm-debug.log*
+
+# Never commit personal ROMs, saves, or RTC dumps
+*.gb
+*.gbc
+*.gba
+*.sav
+*.srm
+*.rtc
+*.sta

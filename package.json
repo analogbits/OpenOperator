@@ -1,0 +1,59 @@
+{
+  "name": "openoperator",
+  "version": "0.3.0",
+  "private": true,
+  "license": "MIT",
+  "description": "100% open-source, offline-first standalone GB Operator companion with a clean-room serial/USB transport and embedded mGBA — no accounts, no telemetry, no cloud.",
+  "main": "electron/main.cjs",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1",
+    "typecheck": "tsc --noEmit",
+    "test:wrapper": "node --experimental-strip-types --test src/lib/operator/__tests__/wrapper.test.ts",
+    "electron:start": "npm run build && electron .",
+    "electron:build": "npm run build && electron-builder --mac --dir"
+  },
+  "dependencies": {
+    "@thenick775/mgba-wasm": "^2.7.1",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.5.2",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "typescript": "^5.9.3",
+    "vite": "^6.3.5"
+  },
+  "build": {
+    "appId": "org.openoperator.app",
+    "productName": "OpenOperator",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "vendor/opsdk/dist/**/*",
+      "vendor/opsdk/LICENSE",
+      "vendor/opsdk/package.json",
+      "LICENSE",
+      "package.json"
+    ],
+    "mac": {
+      "category": "public.app-category.games",
+      "target": ["dir"]
+    },
+    "win": {
+      "target": ["nsis"]
+    },
+    "linux": {
+      "target": ["AppImage"]
+    }
+  }
+}
