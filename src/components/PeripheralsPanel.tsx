@@ -184,13 +184,23 @@ export function PeripheralsPanel({
           const wallS = (nowMs - base.wallMs) / 1000;
           const dBase = decodeRtc(base.raw, rtcFormat);
           const dCur = decodeRtc(raw, rtcFormat);
-          const cartS = rtcDeltaSeconds(dBase, dCur) ?? 0;
-          setLiveRateInfo({
-            measuredRate: wallS >= 2.5 ? Math.max(0, cartS / wallS) : null,
-            elapsedWallS: wallS,
-            elapsedCartS: cartS,
-            systemTimeStr: new Date(nowMs).toLocaleTimeString(),
-          });
+          const cartS = rtcDeltaSeconds(dBase, dCur);
+          if (cartS === null || cartS < -2) {
+            watchBaselineRef.current = { wallMs: nowMs, raw };
+            setLiveRateInfo({
+              measuredRate: null,
+              elapsedWallS: 0,
+              elapsedCartS: 0,
+              systemTimeStr: new Date(nowMs).toLocaleTimeString(),
+            });
+          } else {
+            setLiveRateInfo({
+              measuredRate: wallS >= 2.5 ? Math.max(0, cartS / wallS) : null,
+              elapsedWallS: wallS,
+              elapsedCartS: cartS,
+              systemTimeStr: new Date(nowMs).toLocaleTimeString(),
+            });
+          }
         }
       } finally {
         inFlight = false;
@@ -284,7 +294,18 @@ export function PeripheralsPanel({
       return;
     }
 
+    const verifiedAtMs = Date.now();
     setRtcBytes(verified);
+    // Reset Live Watch speed baseline so an intentional clock sync jump isn't counted as 4× tick speed
+    watchBaselineRef.current = { wallMs: verifiedAtMs, raw: verified };
+    if (liveWatch) {
+      setLiveRateInfo({
+        measuredRate: null,
+        elapsedWallS: 0,
+        elapsedCartS: 0,
+        systemTimeStr: new Date(verifiedAtMs).toLocaleTimeString(),
+      });
+    }
     const expected = decodeRtc(payload, rtcFormat);
     const actual = decodeRtc(verified, rtcFormat);
     const timeMatches =
@@ -404,15 +425,27 @@ export function PeripheralsPanel({
         </div>
 
         {(isCounterfeitCart || isFlashcart) && (
-          <div className="banner warn" style={{ marginBottom: '0.85rem', flexDirection: 'column', gap: '0.5rem' }}>
+          <div
+            className={`banner ${!isCounterfeitCart && allowFlashcartRtc ? 'ok' : 'warn'}`}
+            style={{ marginBottom: '0.85rem', flexDirection: 'column', gap: '0.5rem' }}
+          >
             <div className="row" style={{ alignItems: 'flex-start', gap: '0.5rem' }}>
-              <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+              {!isCounterfeitCart && allowFlashcartRtc ? (
+                <CheckCircle2 size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+              ) : (
+                <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+              )}
               <span>
                 {isCounterfeitCart ? (
                   <>
                     <strong>Direct hardware RTC sync disabled for reproductions/bootlegs.</strong>{' '}
                     Writing system time directly to the clock chip is blocked on unknown repros. You can
                     still inspect registers with <strong>Read RTC</strong>.
+                  </>
+                ) : allowFlashcartRtc ? (
+                  <>
+                    <strong>Rewritable flashcart RTC sync active.</strong> Direct hardware MBC3 RTC
+                    sync is enabled for this rewritable cartridge (e.g. <strong>BennVenn MBC3000</strong>).
                   </>
                 ) : (
                   <>
