@@ -1,4 +1,4 @@
-import { formatCrc32 } from './romHeader';
+import { formatCrc32 } from './romHeader.ts';
 
 export interface SaveBackupRecord {
   id: string;
@@ -112,9 +112,13 @@ export async function storeVersionedBackup(options: {
 
   let savedToDisk = false;
   if (options.rootHandle) {
+    const subPath =
+      options.rootHandle.name === options.gameFolder
+        ? ['backups']
+        : [options.gameFolder, 'backups'];
     await writeBytesToFolder(
       options.rootHandle,
-      [options.gameFolder, 'backups'],
+      subPath,
       fileName,
       options.bytes
     );

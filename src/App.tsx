@@ -58,6 +58,12 @@ import {
   verifyHeaderComplementChecksum,
 } from './lib/operator/diagnostics';
 import type { DiagnosticCheck, DiagnosticReport, SaveCondition } from './lib/operator/diagnostics';
+import {
+  saveBackToLocalFolderGame,
+  scanFallbackFileList,
+  scanLocalDirectoryHandle,
+} from './lib/operator/localFolderGames';
+import type { LocalFolderGame } from './lib/operator/localFolderGames';
 import { parseGen2ClockInfo, patchGen2StartClock } from './lib/operator/gen2Clock';
 import { decodeRtc, detectRtcFormat } from './lib/operator/rtc';
 
@@ -89,6 +95,9 @@ export default function App() {
 
   const [folderHandle, setFolderHandle] = useState<FileSystemDirectoryHandle | null>(null);
   const [folderName, setFolderName] = useState<string | null>(null);
+  const [folderGames, setFolderGames] = useState<LocalFolderGame[]>([]);
+  const [activeFolderGame, setActiveFolderGame] = useState<LocalFolderGame | null>(null);
+  const fallbackFolderInputRef = useRef<HTMLInputElement | null>(null);
 
   const [cart, setCart] = useState<Cartridge | null>(null);
   const [cartInfo, setCartInfo] = useState<ParsedCartridgeInfo | null>(null);
@@ -204,8 +213,12 @@ export default function App() {
         addLocalLog('success', `Saved to vault: ${fullPath}`);
         return fullPath;
       } else if (folderHandle) {
-        await writeBytesToFolder(folderHandle, [gameFolder], fileName, bytes);
-        addLocalLog('success', `Saved to ${folderHandle.name}/${gameFolder}/${fileName}`);
+        const subPath = folderHandle.name === gameFolder ? [] : [gameFolder];
+        await writeBytesToFolder(folderHandle, subPath, fileName, bytes);
+        addLocalLog(
+          'success',
+          `Saved to ${[folderHandle.name, ...subPath, fileName].join('/')}`
+        );
         return null;
       } else {
         triggerBrowserDownload(fileName, bytes);
@@ -458,6 +471,13 @@ export default function App() {
         await attachClient(client);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        const userCancelledPicker =
+          (err instanceof Error && err.name === 'NotFoundError') ||
+          /no device selected|no port selected/i.test(msg);
+        if (userCancelledPicker) {
+          addLocalLog('info', `Connection (${mode})`, 'Device selection cancelled');
+          return;
+        }
         if (!silent) setErrorBanner(msg);
         addLocalLog(silent ? 'info' : 'error', `Connection (${mode})`, msg);
       } finally {
@@ -499,26 +519,151 @@ export default function App() {
     }
   };
 
-  const handlePickFolder = async () => {
-    if (desktopBridge) {
-      await desktopBridge.openVaultFolder();
-      return;
-    }
+  const handleLaunchFolderGame = useCallback(
+    async (game: LocalFolderGame) => {
+      setErrorBanner(null);
+      setBusy(true);
+      try {
+        const { romBytes, saveBytes, rtcBytes, backups: folderBackups } = await game.loadFiles();
+        setActiveFolderGame(game);
+        setPlayerCartRtcRaw(rtcBytes);
+        setPlayerRtcBatteryDry(false);
+        setPlayerRom(romBytes.slice());
+        setPlayerRomName(game.romFileName);
+        setPlayerSave(saveBytes);
+        setPlayerSaveName(game.saveFileName);
+        if (!cart && folderBackups.length > 0) {
+          setBackups(folderBackups);
+        }
+        if (!cart && game.coverDataUrl) {
+          setCoverDataUrl(game.coverDataUrl);
+        }
+        setActiveTab('player');
+        addLocalLog(
+          'success',
+          `Launched ${game.displayTitle} from local folder`,
+          game.saveFileName
+            ? `Loaded ${game.romFileName} + ${game.saveFileName}${game.rtcFileName ? ` + ${game.rtcFileName}` : ''}`
+            : `Loaded ${game.romFileName} (no existing .sav in folder yet)`
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setErrorBanner(`Failed to load game from folder: ${msg}`);
+        addLocalLog('error', 'Failed to load game from folder', msg);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [cart, addLocalLog]
+  );
+
+  const handleSaveToLocalFolder = useCallback(
+    async (liveEmulatorSaveBytes: Uint8Array) => {
+      if (!activeFolderGame) return;
+      try {
+        const res = await saveBackToLocalFolderGame({
+          game: activeFolderGame,
+          liveEmulatorSaveBytes,
+          keepRtcInSave: settings.rtcDataInSaveFile,
+          reason: 'play-sync',
+        });
+        // Update activeFolderGame's known save filenames if this created the very first .sav
+        if (activeFolderGame.allSaveFileNames.length === 0 && res.writtenSaveFiles.length > 0) {
+          const updated: LocalFolderGame = {
+            ...activeFolderGame,
+            saveFileName: res.writtenSaveFiles[0],
+            allSaveFileNames: res.writtenSaveFiles,
+            rtcFileName: res.writtenRtcFile ?? activeFolderGame.rtcFileName,
+          };
+          setActiveFolderGame(updated);
+          setFolderGames((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
+        }
+        if (res.backupRecord) {
+          setBackups((prev) => [res.backupRecord!, ...prev]);
+        }
+        addLocalLog(
+          'success',
+          `Saved ${res.writtenSaveFiles.join(', ')}${res.writtenRtcFile ? ` + ${res.writtenRtcFile}` : ''} to ${activeFolderGame.folderName}`
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setErrorBanner(msg);
+        addLocalLog('error', 'Failed to write save back to local folder', msg);
+      }
+    },
+    [activeFolderGame, settings.rtcDataInSaveFile, addLocalLog]
+  );
+
+  const openPlayableLocalFolder = useCallback(async () => {
+    setErrorBanner(null);
     const picker = (window as DirectoryPickerWindow).showDirectoryPicker;
     if (!picker) {
-      setErrorBanner(
-        'File System Access API is not supported in this browser. Backups will still be stored in the local IndexedDB vault and offered as downloads.'
-      );
+      fallbackFolderInputRef.current?.click();
       return;
     }
     try {
       const handle = await picker({ mode: 'readwrite' });
       setFolderHandle(handle);
       setFolderName(handle.name);
-      addLocalLog('success', `Local backup folder selected: ${handle.name}`);
-    } catch {
-      // User cancelled picker
+      setBusy(true);
+      const discovered = await scanLocalDirectoryHandle(handle);
+      setFolderGames(discovered);
+      setBusy(false);
+
+      if (discovered.length === 1) {
+        await handleLaunchFolderGame(discovered[0]);
+      } else if (discovered.length > 1) {
+        setActiveTab('player');
+        addLocalLog(
+          'success',
+          `Loaded ${discovered.length} games from ${handle.name} — click Play to launch with connected .sav`
+        );
+      } else {
+        addLocalLog(
+          'info',
+          `Local backup folder selected: ${handle.name}`,
+          'No .gb / .gbc / .gba ROM files found inside this folder yet.'
+        );
+      }
+    } catch (err) {
+      setBusy(false);
+      if (err instanceof Error && err.name === 'AbortError') return;
     }
+  }, [handleLaunchFolderGame, addLocalLog]);
+
+  const handleFallbackFolderInput = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const files = e.target.files;
+      if (!files || files.length === 0) return;
+      setErrorBanner(null);
+      setBusy(true);
+      try {
+        const { folderName: pickedName, games } = await scanFallbackFileList(files);
+        e.target.value = '';
+        setFolderHandle(null);
+        setFolderName(pickedName);
+        setFolderGames(games);
+        if (games.length === 1) {
+          await handleLaunchFolderGame(games[0]);
+        } else if (games.length > 1) {
+          setActiveTab('player');
+          addLocalLog('success', `Found ${games.length} games in ${pickedName}`);
+        } else {
+          setErrorBanner(`No .gb, .gbc, or .gba ROM files found in "${pickedName}".`);
+        }
+      } finally {
+        setBusy(false);
+      }
+    },
+    [handleLaunchFolderGame, addLocalLog]
+  );
+
+  const handlePickFolder = async () => {
+    if (desktopBridge) {
+      await desktopBridge.openVaultFolder();
+      return;
+    }
+    await openPlayableLocalFolder();
   };
 
   const handleDumpRom = async () => {
@@ -1618,10 +1763,25 @@ export default function App() {
           onLoadRomFromCart={() => void handlePlayInApp(false)}
           onForceRedumpRom={() => void handlePlayInApp(true)}
           onConnectReader={!isDesktop ? () => void handleConnect('webusb') : undefined}
+          folderGames={folderGames}
+          activeFolderGameId={activeFolderGame?.id ?? null}
+          canSaveToFolder={Boolean(activeFolderGame?.dirHandle)}
+          onLaunchFolderGame={(game) => void handleLaunchFolderGame(game)}
+          onSaveToFolder={(bytes) => void handleSaveToLocalFolder(bytes)}
+          onPickLocalFolder={() => void openPlayableLocalFolder()}
           onLog={addLocalLog}
           busy={busy}
         />
       </div>
+
+      <input
+        ref={fallbackFolderInputRef}
+        type="file"
+        multiple
+        webkitdirectory=""
+        onChange={(e) => void handleFallbackFolderInput(e)}
+        style={{ display: 'none' }}
+      />
 
       {activeTab === 'saves' && (
         <SaveManager

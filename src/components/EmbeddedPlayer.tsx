@@ -4,6 +4,7 @@ import {
   Download,
   FastForward,
   FolderInput,
+  FolderOpen,
   Gamepad2,
   Maximize2,
   Monitor,
@@ -26,6 +27,7 @@ import {
 import mGBA from '@thenick775/mgba-wasm';
 import type { mGBAEmulator } from '@thenick775/mgba-wasm';
 import { formatBytes, triggerBrowserDownload } from '../lib/operator';
+import type { LocalFolderGame } from '../lib/operator/localFolderGames';
 import type { AppSettings } from '../lib/settings';
 
 type AspectMode = 'auto' | 'gb' | 'gba' | 'fill';
@@ -200,6 +202,13 @@ interface EmbeddedPlayerProps {
   onForceRedumpRom?: () => void;
   /** Optional hook so mobile/Android users can connect an Epilogue GB Operator via USB-C directly from the player. */
   onConnectReader?: () => void;
+  /** Games discovered inside the user-opened local folder (`Choose Local Folder`). */
+  folderGames?: LocalFolderGame[];
+  activeFolderGameId?: string | null;
+  canSaveToFolder?: boolean;
+  onLaunchFolderGame?: (game: LocalFolderGame) => void;
+  onSaveToFolder?: (liveSaveBytes: Uint8Array) => void;
+  onPickLocalFolder?: () => void;
   onLog?: (level: 'info' | 'warn' | 'error' | 'success', message: string, detail?: string) => void;
   busy: boolean;
 }
@@ -218,7 +227,7 @@ function stripEmulatorRtcTrailer(raw: Uint8Array): Uint8Array {
 
 function isMobileViewport(): boolean {
   if (typeof window === 'undefined') return false;
-  return Boolean(window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth <= 820);
+  return Boolean(window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth <= 640);
 }
 
 /**
@@ -287,6 +296,12 @@ export function EmbeddedPlayer({
   onLoadRomFromCart,
   onForceRedumpRom,
   onConnectReader,
+  folderGames = [],
+  activeFolderGameId = null,
+  canSaveToFolder = false,
+  onLaunchFolderGame,
+  onSaveToFolder,
+  onPickLocalFolder,
   onLog,
   busy,
 }: EmbeddedPlayerProps) {
@@ -430,56 +445,64 @@ export function EmbeddedPlayer({
           // from the live physical cartridge RTC (falling back to Mac clock only if unavailable).
           const mirrorDry = settings.emulateRtcBatteryState && rtcBatteryDry;
           if (isGbLike && payloadToLoad.byteLength === 32768 && !mirrorDry) {
-            const rtcFooter = new Uint8Array(48);
-            const dv = new DataView(rtcFooter.buffer);
-            let s: number;
-            let m: number;
-            let h: number;
-            let dl: number;
-            let dh: number;
-            if (
-              cartRtcRaw &&
-              cartRtcRaw.byteLength >= 40 &&
-              cartRtcRaw[1] === 0 && cartRtcRaw[2] === 0 && cartRtcRaw[3] === 0 &&
-              cartRtcRaw[5] === 0 && cartRtcRaw[6] === 0 && cartRtcRaw[7] === 0
-            ) {
-              const srcDv = new DataView(cartRtcRaw.buffer, cartRtcRaw.byteOffset, cartRtcRaw.byteLength);
-              s = srcDv.getUint32(0, true) & 0x3f;
-              m = srcDv.getUint32(4, true) & 0x3f;
-              h = srcDv.getUint32(8, true) & 0x1f;
-              dl = srcDv.getUint32(12, true) & 0xff;
-              dh = srcDv.getUint32(16, true) & 0x01;
+            if (cartRtcRaw && cartRtcRaw.byteLength === 48) {
+              // Exact 48-byte mGBA/RetroArch `.local.rtc` sidecar from the opened local folder:
+              // preserve its saved Unix timestamp so mGBA advances elapsed real time accurately!
+              payloadToLoad = new Uint8Array(32768 + 48);
+              payloadToLoad.set(sav.subarray(0, 32768), 0);
+              payloadToLoad.set(cartRtcRaw, 32768);
             } else {
-              const now = new Date();
-              const startOfYear = new Date(now.getFullYear(), 0, 1);
-              const dayOfYear = Math.min(
-                511,
-                Math.max(0, Math.floor((now.getTime() - startOfYear.getTime()) / 86_400_000))
-              );
-              s = now.getSeconds();
-              m = now.getMinutes();
-              h = now.getHours();
-              dl = dayOfYear & 0xff;
-              dh = (dayOfYear >> 8) & 0x01;
+              const rtcFooter = new Uint8Array(48);
+              const dv = new DataView(rtcFooter.buffer);
+              let s: number;
+              let m: number;
+              let h: number;
+              let dl: number;
+              let dh: number;
+              if (
+                cartRtcRaw &&
+                cartRtcRaw.byteLength >= 40 &&
+                cartRtcRaw[1] === 0 && cartRtcRaw[2] === 0 && cartRtcRaw[3] === 0 &&
+                cartRtcRaw[5] === 0 && cartRtcRaw[6] === 0 && cartRtcRaw[7] === 0
+              ) {
+                const srcDv = new DataView(cartRtcRaw.buffer, cartRtcRaw.byteOffset, cartRtcRaw.byteLength);
+                s = srcDv.getUint32(0, true) & 0x3f;
+                m = srcDv.getUint32(4, true) & 0x3f;
+                h = srcDv.getUint32(8, true) & 0x1f;
+                dl = srcDv.getUint32(12, true) & 0xff;
+                dh = srcDv.getUint32(16, true) & 0x01;
+              } else {
+                const now = new Date();
+                const startOfYear = new Date(now.getFullYear(), 0, 1);
+                const dayOfYear = Math.min(
+                  511,
+                  Math.max(0, Math.floor((now.getTime() - startOfYear.getTime()) / 86_400_000))
+                );
+                s = now.getSeconds();
+                m = now.getMinutes();
+                h = now.getHours();
+                dl = dayOfYear & 0xff;
+                dh = (dayOfYear >> 8) & 0x01;
+              }
+              // Live registers (0x00..0x13) + latched mirror (0x14..0x27)
+              dv.setUint32(0, s, true);
+              dv.setUint32(4, m, true);
+              dv.setUint32(8, h, true);
+              dv.setUint32(12, dl, true);
+              dv.setUint32(16, dh, true);
+              dv.setUint32(20, s, true);
+              dv.setUint32(24, m, true);
+              dv.setUint32(28, h, true);
+              dv.setUint32(32, dl, true);
+              dv.setUint32(36, dh, true);
+              // Unix timestamp (uint64 LE at 0x28..0x2F)
+              const unixS = Math.floor(Date.now() / 1000);
+              dv.setUint32(40, unixS >>> 0, true);
+              dv.setUint32(44, Math.floor(unixS / 0x100000000), true);
+              payloadToLoad = new Uint8Array(32768 + 48);
+              payloadToLoad.set(sav.subarray(0, 32768), 0);
+              payloadToLoad.set(rtcFooter, 32768);
             }
-            // Live registers (0x00..0x13) + latched mirror (0x14..0x27)
-            dv.setUint32(0, s, true);
-            dv.setUint32(4, m, true);
-            dv.setUint32(8, h, true);
-            dv.setUint32(12, dl, true);
-            dv.setUint32(16, dh, true);
-            dv.setUint32(20, s, true);
-            dv.setUint32(24, m, true);
-            dv.setUint32(28, h, true);
-            dv.setUint32(32, dl, true);
-            dv.setUint32(36, dh, true);
-            // Unix timestamp (uint64 LE at 0x28..0x2F)
-            const unixS = Math.floor(Date.now() / 1000);
-            dv.setUint32(40, unixS >>> 0, true);
-            dv.setUint32(44, Math.floor(unixS / 0x100000000), true);
-            payloadToLoad = new Uint8Array(32768 + 48);
-            payloadToLoad.set(sav.subarray(0, 32768), 0);
-            payloadToLoad.set(rtcFooter, 32768);
           } else if (isGbLike && mirrorDry) {
             onLog?.('info', 'RTC Battery State Emulation: mirroring dry/halted cartridge battery in mGBA');
           }
@@ -625,9 +648,9 @@ export function EmbeddedPlayer({
     return () => window.removeEventListener('blur', onBlur);
   }, [status, flashNotice]);
 
-  // Periodic local auto-save backup
+  // Periodic local auto-save backup (works for both physical cart and writable local folders)
   useEffect(() => {
-    if (status !== 'running' || !canSyncToCart || settings.autoSaveIntervalS <= 0) return;
+    if (status !== 'running' || (!canSyncToCart && !canSaveToFolder) || settings.autoSaveIntervalS <= 0) return;
     const id = setInterval(() => {
       const emu = emuRef.current;
       if (!emu) return;
@@ -638,14 +661,19 @@ export function EmbeddedPlayer({
         for (let i = 0; i < live.byteLength; i++) hash = ((hash << 5) - hash + live[i]) | 0;
         if (hash === lastAutoSavedHexRef.current) return;
         lastAutoSavedHexRef.current = hash;
-        onAutoBackupSave(live.slice());
-        flashNotice('Auto-saved to vault');
+        if (canSaveToFolder && onSaveToFolder) {
+          onSaveToFolder(live.slice());
+          flashNotice('Auto-saved to folder');
+        } else {
+          onAutoBackupSave(live.slice());
+          flashNotice('Auto-saved to vault');
+        }
       } catch {
         // ignore transient save read errors
       }
     }, settings.autoSaveIntervalS * 1000);
     return () => clearInterval(id);
-  }, [status, canSyncToCart, settings.autoSaveIntervalS, onAutoBackupSave, flashNotice]);
+  }, [status, canSyncToCart, canSaveToFolder, settings.autoSaveIntervalS, onAutoBackupSave, onSaveToFolder, flashNotice]);
 
   useEffect(() => {
     return () => {
@@ -660,15 +688,21 @@ export function EmbeddedPlayer({
 
   const stopEmulator = () => {
     const emu = emuRef.current;
-    if (emu && canSyncToCart) {
+    if (emu) {
       try {
         const live = emu.getSave();
         if (live && live.byteLength > 0) {
-          if (settings.useLocalSaveForDeadBattery) {
-            onAutoBackupSave(live.slice());
-            flashNotice('Saved locally (Dead-Battery Mode)');
-          } else if (settings.autoSyncSaveOnStop) {
-            onSyncSaveToCart(live.slice(), `${loadedGame ?? 'emulator'}.sav`);
+          if (canSaveToFolder && onSaveToFolder) {
+            onSaveToFolder(live.slice());
+            flashNotice('Saved to local folder');
+          }
+          if (canSyncToCart) {
+            if (settings.useLocalSaveForDeadBattery) {
+              onAutoBackupSave(live.slice());
+              flashNotice('Saved locally (Dead-Battery Mode)');
+            } else if (settings.autoSyncSaveOnStop) {
+              onSyncSaveToCart(live.slice(), `${loadedGame ?? 'emulator'}.sav`);
+            }
           }
         }
       } catch {
@@ -782,6 +816,19 @@ export function EmbeddedPlayer({
       document.body.style.overscrollBehavior = prevOverscroll;
     };
   }, [handheldMode]);
+
+  const handleSaveBackToFolder = () => {
+    const emu = emuRef.current;
+    if (!emu || !onSaveToFolder) return;
+    const liveSave = emu.getSave();
+    if (!liveSave || liveSave.byteLength === 0) {
+      setErrorMsg('No active save data found in mGBA for this game (save inside the game first).');
+      flashNotice('Save in-game first');
+      return;
+    }
+    onSaveToFolder(liveSave.slice());
+    flashNotice('Saved to folder');
+  };
 
   const handleSyncToCart = () => {
     const emu = emuRef.current;
@@ -1183,6 +1230,17 @@ export function EmbeddedPlayer({
               <Settings size={14} />
               Settings
             </button>
+            {onPickLocalFolder && (
+              <button
+                type="button"
+                onClick={onPickLocalFolder}
+                disabled={busy}
+                title="Open a local game folder (automatically loads ROM + connected .sav / .local.sav + .rtc)"
+              >
+                <FolderOpen size={14} />
+                Open Folder
+              </button>
+            )}
             <label
               style={{
                 cursor: 'pointer',
@@ -1263,6 +1321,87 @@ export function EmbeddedPlayer({
         </div>
       )}
 
+      {!isHandheldActive && folderGames.length > 0 && (
+        <div
+          style={{
+            marginBottom: '0.85rem',
+            padding: '0.7rem 0.85rem',
+            borderRadius: 12,
+            background: 'rgba(15, 22, 32, 0.78)',
+            border: '1px solid var(--border)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '0.55rem',
+          }}
+        >
+          <div className="row" style={{ justifyContent: 'space-between' }}>
+            <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-soft)' }}>
+              Folder Games ({folderGames.length}) — loads ROM + connected <code>.sav</code> / <code>.rtc</code>
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap' }}>
+            {folderGames.map((g) => {
+              const isActive = g.id === activeFolderGameId;
+              return (
+                <div
+                  key={g.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.6rem',
+                    padding: '0.45rem 0.65rem',
+                    borderRadius: 10,
+                    background: isActive ? 'rgba(52, 211, 153, 0.12)' : 'rgba(255, 255, 255, 0.03)',
+                    border: isActive
+                      ? '1px solid rgba(52, 211, 153, 0.5)'
+                      : '1px solid var(--border)',
+                  }}
+                >
+                  {g.coverDataUrl && (
+                    <img
+                      src={g.coverDataUrl}
+                      alt=""
+                      style={{
+                        width: 30,
+                        height: 30,
+                        objectFit: 'cover',
+                        borderRadius: 6,
+                        border: '1px solid var(--border)',
+                      }}
+                    />
+                  )}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.12rem' }}>
+                    <div className="row" style={{ gap: '0.35rem' }}>
+                      <strong style={{ fontSize: '0.83rem' }}>{g.displayTitle}</strong>
+                      <span className="badge mono" style={{ fontSize: '0.66rem', padding: '0.1rem 0.4rem' }}>
+                        {g.platform}
+                      </span>
+                    </div>
+                    <span className="muted" style={{ fontSize: '0.72rem' }}>
+                      {g.saveFileName
+                        ? `Save: ${g.saveFileName}${g.rtcFileName ? ' + .rtc' : ''}`
+                        : 'No .sav found yet (will create on save)'}
+                    </span>
+                  </div>
+                  {onLaunchFolderGame && (
+                    <button
+                      type="button"
+                      className={isActive ? undefined : 'primary'}
+                      style={{ padding: '0.36rem 0.68rem', fontSize: '0.78rem' }}
+                      disabled={busy}
+                      onClick={() => onLaunchFolderGame(g)}
+                    >
+                      <Play size={12} />
+                      {isActive && status !== 'idle' ? 'Reload' : 'Play'}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Clean distraction-free gameplay stage — ALWAYS FIRST (TOP ON MOBILE) */}
       <div className="player-stage">
         <div
@@ -1338,6 +1477,18 @@ export function EmbeddedPlayer({
             </button>
           </div>
           <div className="row" style={{ gap: '0.28rem', flexWrap: 'nowrap' }}>
+            {canSaveToFolder && onSaveToFolder && (
+              <button
+                type="button"
+                className={canSyncToCart ? undefined : 'primary'}
+                onClick={handleSaveBackToFolder}
+                disabled={busy}
+                title="Write updated .sav (and .local.rtc) back into your opened local folder"
+              >
+                <Save size={12} />
+                Save Folder
+              </button>
+            )}
             {canSyncToCart ? (
               <button
                 type="button"
@@ -1476,6 +1627,17 @@ export function EmbeddedPlayer({
                   Link Reader
                 </button>
               ) : null}
+              {canSaveToFolder && onSaveToFolder && (
+                <button
+                  className={canSyncToCart ? undefined : 'primary'}
+                  onClick={handleSaveBackToFolder}
+                  disabled={status === 'idle' || busy}
+                  title="Write live .sav (and .local.rtc + backup) straight back into the opened local folder"
+                >
+                  <Save size={14} />
+                  Save to Folder
+                </button>
+              )}
               <button
                 className="primary"
                 onClick={handleSyncToCart}
