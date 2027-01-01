@@ -67,6 +67,23 @@ export interface OpenOperatorDesktopBridge {
   ): Promise<{ fileName: string; fullPath: string; crcHex: string }>;
   vaultListBackups(gameFolder: string): Promise<Array<Omit<SaveBackupRecord, 'bytes'> & { bytes: number[] }>>;
   openPath(targetPath: string): Promise<boolean>;
+  pickDirectory?(defaultPath?: string): Promise<string | null>;
+  scanDirectory?(targetDirPath?: string): Promise<{
+    rootPath: string;
+    folderName: string;
+    dirs: Array<{
+      dirPath: string;
+      folderName: string;
+      subPath: string[];
+      isInsideVault: boolean;
+      files: Array<{ name: string; lastModified: number }>;
+      backupFiles: Array<{ name: string; lastModified: number }>;
+      metaTitle: string | null;
+      coverDataUrl: string | null;
+    }>;
+  }>;
+  readDirectoryFile?(dirPath: string, relFile: string): Promise<number[] | null>;
+  writeDirectoryFile?(dirPath: string, relFile: string, dataArray: number[]): Promise<string>;
   fetchCoverArt(
     gameFolder: string,
     platform: string,

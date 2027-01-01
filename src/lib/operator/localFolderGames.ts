@@ -12,8 +12,12 @@ export interface LocalFolderGame {
   folderName: string;
   /** Subdirectory path relative to the user-picked root folder ([] when user picked the game folder directly). */
   subPath: string[];
-  /** Writable directory handle for this specific game folder (null when loaded via read-only input fallback). */
+  /** Writable directory handle for this specific game folder (null when loaded via read-only input fallback or native Electron path). */
   dirHandle: FileSystemDirectoryHandle | null;
+  /** Native absolute folder path when loaded inside the Electron Desktop app. */
+  nativeDirPath?: string | null;
+  /** True when `nativeDirPath` resides inside the Desktop `~/Documents/OpenOperator` vault. */
+  isInsideVault?: boolean;
   romFileName: string;
   romStem: string;
   platform: 'GB' | 'GBC' | 'GBA';
@@ -421,6 +425,91 @@ export async function scanFallbackFileList(
   return { folderName: rootName, games: allGames };
 }
 
+export interface NativeDirectoryScannerBridge {
+  scanDirectory(targetDirPath?: string): Promise<{
+    rootPath: string;
+    folderName: string;
+    dirs: Array<{
+      dirPath: string;
+      folderName: string;
+      subPath: string[];
+      isInsideVault: boolean;
+      files: Array<{ name: string; lastModified: number }>;
+      backupFiles: Array<{ name: string; lastModified: number }>;
+      metaTitle: string | null;
+      coverDataUrl: string | null;
+    }>;
+  }>;
+  readDirectoryFile(dirPath: string, relFile: string): Promise<number[] | null>;
+}
+
+/**
+ * Scans a native filesystem folder (or the default `~/Documents/OpenOperator` vault)
+ * via the Electron Desktop IPC bridge using the exact same ROM + `.local.sav`/`.sav` + `.local.rtc`
+ * matching rules as the browser File System Access scanner.
+ */
+export async function scanNativeDesktopDirectory(
+  bridge: NativeDirectoryScannerBridge,
+  targetDirPath?: string
+): Promise<{ rootPath: string; folderName: string; games: LocalFolderGame[] }> {
+  const scanned = await bridge.scanDirectory(targetDirPath);
+  const decoder = new TextDecoder();
+  const allGames: LocalFolderGame[] = [];
+
+  for (const dir of scanned.dirs) {
+    const rawFiles: RawEntryFile[] = dir.files.map((f) => ({
+      name: f.name,
+      lastModified: f.lastModified,
+      getBytes: async () => {
+        const arr = await bridge.readDirectoryFile(dir.dirPath, f.name);
+        return arr ? Uint8Array.from(arr) : new Uint8Array(0);
+      },
+      getText: async () => {
+        const arr = await bridge.readDirectoryFile(dir.dirPath, f.name);
+        return arr ? decoder.decode(Uint8Array.from(arr)) : '';
+      },
+    }));
+
+    const rawBackups: RawEntryFile[] = dir.backupFiles.map((bf) => ({
+      name: bf.name,
+      lastModified: bf.lastModified,
+      getBytes: async () => {
+        const arr = await bridge.readDirectoryFile(dir.dirPath, `backups/${bf.name}`);
+        return arr ? Uint8Array.from(arr) : new Uint8Array(0);
+      },
+      getText: async () => {
+        const arr = await bridge.readDirectoryFile(dir.dirPath, `backups/${bf.name}`);
+        return arr ? decoder.decode(Uint8Array.from(arr)) : '';
+      },
+    }));
+
+    const matched = matchGamesInDirectory({
+      folderName: dir.folderName,
+      subPath: dir.subPath,
+      dirHandle: null,
+      files: rawFiles,
+      backupFiles: rawBackups,
+      metaTitle: dir.metaTitle,
+      coverDataUrl: dir.coverDataUrl,
+    });
+
+    for (const g of matched) {
+      allGames.push({
+        ...g,
+        nativeDirPath: dir.dirPath,
+        isInsideVault: dir.isInsideVault,
+      });
+    }
+  }
+
+  allGames.sort((a, b) => a.displayTitle.localeCompare(b.displayTitle));
+  return {
+    rootPath: scanned.rootPath,
+    folderName: scanned.folderName,
+    games: allGames,
+  };
+}
+
 const STANDARD_SIZES = [512, 8192, 32768, 65536, 98304, 131072] as const;
 
 export function splitEmulatorSaveAndRtc(
@@ -466,15 +555,37 @@ export async function saveBackToLocalFolderGame(options: {
   liveEmulatorSaveBytes: Uint8Array;
   keepRtcInSave?: boolean;
   reason?: SaveBackupRecord['reason'];
+  writeNativeFile?: (dirPath: string, relFile: string, bytes: Uint8Array) => Promise<void>;
 }): Promise<{
   writtenSaveFiles: string[];
   writtenRtcFile: string | null;
   backupRecord: SaveBackupRecord | null;
 }> {
-  const { game, liveEmulatorSaveBytes, keepRtcInSave = false, reason = 'play-sync' } = options;
-  if (!game.dirHandle) {
+  const {
+    game,
+    liveEmulatorSaveBytes,
+    keepRtcInSave = false,
+    reason = 'play-sync',
+    writeNativeFile,
+  } = options;
+  const useNative = Boolean(game.nativeDirPath && writeNativeFile);
+  if (!game.dirHandle && !useNative) {
     throw new Error('Folder is read-only in this browser — use Export / Share .sav to save to disk.');
   }
+
+  const writeRel = async (relFile: string, bytes: Uint8Array) => {
+    if (useNative && game.nativeDirPath && writeNativeFile) {
+      await writeNativeFile(game.nativeDirPath, relFile, bytes);
+      return;
+    }
+    if (!game.dirHandle) return;
+    if (relFile.startsWith('backups/')) {
+      const backupsDir = await game.dirHandle.getDirectoryHandle('backups', { create: true });
+      await writeFileToDir(backupsDir, relFile.slice('backups/'.length), bytes);
+    } else {
+      await writeFileToDir(game.dirHandle, relFile, bytes);
+    }
+  };
 
   const { saveBytes, rtc48Bytes } = splitEmulatorSaveAndRtc(liveEmulatorSaveBytes, keepRtcInSave);
 
@@ -484,24 +595,23 @@ export async function saveBackToLocalFolderGame(options: {
       : [`${game.romStem}.sav`];
 
   for (const name of targets) {
-    await writeFileToDir(game.dirHandle, name, saveBytes);
+    await writeRel(name, saveBytes);
   }
 
   let writtenRtcFile: string | null = null;
   if (rtc48Bytes) {
     const rtcName = game.rtcFileName ?? `${game.romStem}.local.rtc`;
-    await writeFileToDir(game.dirHandle, rtcName, rtc48Bytes);
+    await writeRel(rtcName, rtc48Bytes);
     writtenRtcFile = rtcName;
   }
 
   let backupRecord: SaveBackupRecord | null = null;
   try {
-    const backupsDir = await game.dirHandle.getDirectoryHandle('backups', { create: true });
     const now = new Date();
     const sum = crc32(saveBytes);
     const crcHex = formatCrc32(sum);
     const backupName = `${timestampForFile(now)}_${reason}_${crcHex}.sav`;
-    await writeFileToDir(backupsDir, backupName, saveBytes);
+    await writeRel(`backups/${backupName}`, saveBytes);
     backupRecord = {
       id: `${game.folderName}/${backupName}`,
       gameFolder: game.folderName,

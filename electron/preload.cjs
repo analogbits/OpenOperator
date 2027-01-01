@@ -33,6 +33,11 @@ contextBridge.exposeInMainWorld('openOperatorDesktop', {
     ipcRenderer.invoke('vault:saveBackup', gameFolder, reason, dataArray, crc32Value),
   vaultListBackups: (gameFolder) => ipcRenderer.invoke('vault:listBackups', gameFolder),
   openPath: (targetPath) => ipcRenderer.invoke('app:openPath', targetPath),
+  pickDirectory: (defaultPath) => ipcRenderer.invoke('folder:pickDirectory', defaultPath),
+  scanDirectory: (targetDirPath) => ipcRenderer.invoke('folder:scanDirectory', targetDirPath),
+  readDirectoryFile: (dirPath, relFile) => ipcRenderer.invoke('folder:readFile', dirPath, relFile),
+  writeDirectoryFile: (dirPath, relFile, dataArray) =>
+    ipcRenderer.invoke('folder:writeFile', dirPath, relFile, dataArray),
   fetchCoverArt: (gameFolder, platform, rawTitle, gameCode, options) =>
     ipcRenderer.invoke('meta:fetchCoverArt', gameFolder, platform, rawTitle, gameCode, options),
   flasherStatus: () => ipcRenderer.invoke('flasher:status'),

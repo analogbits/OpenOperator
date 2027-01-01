@@ -1,4 +1,4 @@
-import { Cpu, FolderOpen, PlugZap, ShieldCheck, Unplug, Usb } from 'lucide-react';
+import { Cpu, ExternalLink, FolderOpen, PlugZap, ShieldCheck, Unplug, Usb } from 'lucide-react';
 import type { CapabilitySummary, MockPreset, ParsedCartridgeInfo } from '../lib/operator';
 
 interface ConnectionBarProps {
@@ -17,6 +17,7 @@ interface ConnectionBarProps {
   onConnectMock: () => void;
   onDisconnect: () => void;
   onPickFolder: () => void;
+  onOpenVaultInOs?: () => void;
 }
 
 export function ConnectionBar({
@@ -35,6 +36,7 @@ export function ConnectionBar({
   onConnectMock,
   onDisconnect,
   onPickFolder,
+  onOpenVaultInOs,
 }: ConnectionBarProps) {
   return (
     <header className="card">
@@ -76,13 +78,23 @@ export function ConnectionBar({
             disabled={busy}
             title={
               isDesktop
-                ? 'Open local ~/Documents/OpenOperator vault folder'
+                ? 'Choose a game folder or vault folder to load its ROM + .sav + .rtc into mGBA'
                 : 'Choose local folder for ROMs & versioned backups'
             }
           >
             <FolderOpen size={15} />
-            {folderName ? folderName : isDesktop ? 'Open Vault Folder' : 'Choose Local Folder'}
+            {folderName ? folderName : 'Choose Local Folder'}
           </button>
+          {isDesktop && onOpenVaultInOs && (
+            <button
+              onClick={onOpenVaultInOs}
+              disabled={busy}
+              title="Reveal ~/Documents/OpenOperator vault folder in Finder / File Explorer"
+            >
+              <ExternalLink size={15} />
+              Vault
+            </button>
+          )}
 
           {!connected ? (
             <>

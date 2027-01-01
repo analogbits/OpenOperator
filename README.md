@@ -8,8 +8,8 @@ An open-source, **offline-first** replacement for Epilogue Playback built on the
   - **Embedded mGBA (WebAssembly)** powered by COOP/COEP via `coi-serviceworker.js`
   - **Local ROMs & Simulate Mode** work offline in any modern browser (including Safari, Firefox, and iPhone/iPad)
 - **Full User Guide:** See [HELP.md](HELP.md) (also built right into the app's **Help** tab).
-- **Desktop Apps (macOS / Windows / Linux):**
-  - Built automatically by GitHub Actions (**Actions → Build Desktop Apps**):
+- **Desktop Apps (macOS / Windows / Linux):** **[Download Latest Release (`v0.4.0`)](https://github.com/analogbits/OpenOperator/releases/latest)**
+  - Built & published automatically by GitHub Actions across all three platforms:
     - **macOS (`arm64`):** `.dmg`, `.zip`
     - **Windows (`x64`):** `.exe` installer (`nsis`), portable `.exe`
     - **Linux (`x64`):** `.AppImage`, `.deb`
@@ -34,6 +34,8 @@ An open-source, **offline-first** replacement for Epilogue Playback built on the
 - **RTC Battery State Emulation** *(default: On)*: Mirrors a physical cartridge's dry/healthy battery state in mGBA (disable to allow time-based events on dry-battery carts).
 - **Preserve Hardware RTC across `writeSave()`:** Snapshots and restores genuine MBC3 RTC registers if a save write drifts or halts the clock.
 - **Opt-in `Sync Hardware RTC to System Time`:** Explicitly gated behind a verified save backup, with an opt-in **`Allow RTC sync on flashcart`** override for real MBC3 flashcarts (e.g., **BennVenn MBC3000**). Unknown reproductions/bootlegs remain blocked.
+- **1-Click In-Player `Sync Time` & `Auto-Sync Game Clock on Launch`:** Aligns both the 48-byte emulated MBC3 RTC and Pokémon Gold / Silver / Crystal (EN) Pokégear clock to your computer or phone's exact weekday and time right from `Play In App (mGBA)` (desktop dock & mobile handheld bar), writing updated `.sav` + `.local.rtc` back to your opened folder automatically.
+- **Play Local Folders (`Choose Local Folder`):** Open a single game folder (e.g. `POKEMON_SLV [AAXE]`) or a multi-game vault folder in both Browser and Desktop apps to launch ROMs with their connected `.local.sav` / `.sav` + `.local.rtc` and save straight back to disk.
 - **Automatic Pokémon Gold / Silver / Crystal (EN) Pokégear Sync:** Automatically patches `wStartDay/Hour/Minute/Second` (`0x2044..0x2047`) and recomputes the 16-bit primary checksum (`0x2D69` for GS, `0x2D0D` for Crystal) so Pokégear matches your laptop clock immediately — **no manual `Down + Select + B` passcode step needed** *(password calculator remains available as a fallback)*.
 
 ### ROM-Hack & Flashcart Safety
@@ -62,7 +64,7 @@ An open-source, **offline-first** replacement for Epilogue Playback built on the
 npm install
 npm run dev                  # Start local web dev server (http://127.0.0.1:5173)
 npm run typecheck            # TypeScript check
-npm test                     # Run all 37 unit tests
+npm test                     # Run all 40+ unit tests
 npm run build                # Build web bundle (dist/) + clean-room Electron bridge
 npm run preview              # Preview production web build locally
 ```

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -482,6 +482,138 @@ ipcMain.handle('vault:listBackups', async (_event, gameFolder) => {
 ipcMain.handle('app:openPath', async (_event, targetPath) => {
   await shell.openPath(targetPath);
   return true;
+});
+
+// ------------------------------------------------------------------
+// Native Local Folder & Vault Game Scanner (Desktop parity with Web
+// "Choose Local Folder" — supports single-game folders and multi-game vaults)
+// ------------------------------------------------------------------
+const IGNORED_SCAN_DIRS = new Set(['backups', '_index', '_flash_tmp', '.git', 'node_modules', '.DS_Store']);
+
+async function inspectSingleNativeDir(dirPath, subPath) {
+  const entries = await fsp.readdir(dirPath, { withFileTypes: true });
+  const files = [];
+  const subDirs = [];
+  let backupFiles = [];
+  let metaTitle = null;
+  let coverDataUrl = null;
+
+  for (const entry of entries) {
+    if (entry.name.startsWith('._')) continue;
+    const full = path.join(dirPath, entry.name);
+    if (entry.isFile()) {
+      const stat = await fsp.stat(full).catch(() => null);
+      if (!stat) continue;
+      files.push({ name: entry.name, lastModified: stat.mtimeMs });
+
+      const lower = entry.name.toLowerCase();
+      if (lower === 'meta.json') {
+        try {
+          const parsed = JSON.parse(await fsp.readFile(full, 'utf8'));
+          if (typeof parsed?.displayTitle === 'string' && parsed.displayTitle.trim()) {
+            metaTitle = parsed.displayTitle.trim();
+          }
+        } catch {
+          // ignore malformed meta.json
+        }
+      } else if (lower === 'cover.png' || lower === 'cover.jpg' || lower === 'cover.jpeg') {
+        try {
+          const buf = await fsp.readFile(full);
+          if (buf.length > 0 && buf.length < 4 * 1024 * 1024) {
+            const mime = lower.endsWith('.png') ? 'image/png' : 'image/jpeg';
+            coverDataUrl = `data:${mime};base64,${buf.toString('base64')}`;
+          }
+        } catch {
+          // ignore unreadable cover art
+        }
+      }
+    } else if (entry.isDirectory()) {
+      if (entry.name.toLowerCase() === 'backups') {
+        const bEntries = await fsp.readdir(full, { withFileTypes: true }).catch(() => []);
+        for (const b of bEntries) {
+          if (!b.isFile() || b.name.startsWith('._')) continue;
+          const bStat = await fsp.stat(path.join(full, b.name)).catch(() => null);
+          if (bStat) backupFiles.push({ name: b.name, lastModified: bStat.mtimeMs });
+        }
+      } else if (!IGNORED_SCAN_DIRS.has(entry.name) && !entry.name.startsWith('.')) {
+        subDirs.push(entry.name);
+      }
+    }
+  }
+
+  const resolvedVault = path.resolve(VAULT_ROOT);
+  const resolvedDir = path.resolve(dirPath);
+  const isInsideVault =
+    resolvedDir === resolvedVault || resolvedDir.startsWith(`${resolvedVault}${path.sep}`);
+
+  return {
+    record: {
+      dirPath: resolvedDir,
+      folderName: path.basename(resolvedDir),
+      subPath,
+      isInsideVault,
+      files,
+      backupFiles,
+      metaTitle,
+      coverDataUrl,
+    },
+    subDirs,
+  };
+}
+
+ipcMain.handle('folder:pickDirectory', async (_event, defaultPath) => {
+  await ensureDir(VAULT_ROOT);
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: 'Open Game or Vault Folder',
+    defaultPath: defaultPath && fs.existsSync(defaultPath) ? defaultPath : VAULT_ROOT,
+    properties: ['openDirectory'],
+  });
+  if (res.canceled || !res.filePaths || res.filePaths.length === 0) return null;
+  return res.filePaths[0];
+});
+
+ipcMain.handle('folder:scanDirectory', async (_event, targetDirPath) => {
+  const rootPath = targetDirPath ? path.resolve(targetDirPath) : path.resolve(VAULT_ROOT);
+  if (!fs.existsSync(rootPath)) return { rootPath, folderName: path.basename(rootPath), dirs: [] };
+  const rootInspect = await inspectSingleNativeDir(rootPath, []);
+  const dirs = [rootInspect.record];
+  for (const childName of rootInspect.subDirs) {
+    const childFull = path.join(rootPath, childName);
+    try {
+      const childInspect = await inspectSingleNativeDir(childFull, [childName]);
+      dirs.push(childInspect.record);
+    } catch {
+      // skip unreadable child folder
+    }
+  }
+  return {
+    rootPath,
+    folderName: path.basename(rootPath),
+    dirs,
+  };
+});
+
+function resolveSafeChildPath(dirPath, relFile) {
+  const base = path.resolve(dirPath);
+  const target = path.resolve(base, relFile);
+  if (target !== base && !target.startsWith(`${base}${path.sep}`)) {
+    throw new Error('Invalid relative path outside target folder');
+  }
+  return target;
+}
+
+ipcMain.handle('folder:readFile', async (_event, dirPath, relFile) => {
+  const fullPath = resolveSafeChildPath(dirPath, relFile);
+  if (!fs.existsSync(fullPath)) return null;
+  const buf = await fsp.readFile(fullPath);
+  return Array.from(buf);
+});
+
+ipcMain.handle('folder:writeFile', async (_event, dirPath, relFile, dataArray) => {
+  const fullPath = resolveSafeChildPath(dirPath, relFile);
+  await ensureDir(path.dirname(fullPath));
+  await fsp.writeFile(fullPath, Uint8Array.from(dataArray));
+  return fullPath;
 });
 
 // ------------------------------------------------------------------

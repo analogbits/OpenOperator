@@ -62,6 +62,7 @@ import {
   saveBackToLocalFolderGame,
   scanFallbackFileList,
   scanLocalDirectoryHandle,
+  scanNativeDesktopDirectory,
 } from './lib/operator/localFolderGames';
 import type { LocalFolderGame } from './lib/operator/localFolderGames';
 import { parseGen2ClockInfo, patchGen2StartClock } from './lib/operator/gen2Clock';
@@ -487,12 +488,28 @@ export default function App() {
     [desktopBridge, mockPreset, pushLog, attachClient, addLocalLog]
   );
 
-  // Desktop mode: load native vault path and auto-connect silently once on launch
+  // Desktop mode: load native vault path, populate vault games shelf, and auto-connect silently once on launch
   useEffect(() => {
     if (!desktopBridge || autoConnectAttemptedRef.current) return;
     autoConnectAttemptedRef.current = true;
-    void desktopBridge.getVaultRoot().then((root) => {
+    void desktopBridge.getVaultRoot().then(async (root) => {
       setFolderName(root.split(/[/\\]/).pop() || 'OpenOperator');
+      if (desktopBridge.scanDirectory && desktopBridge.readDirectoryFile) {
+        try {
+          const { games } = await scanNativeDesktopDirectory(
+            {
+              scanDirectory: (p) => desktopBridge.scanDirectory!(p),
+              readDirectoryFile: (d, f) => desktopBridge.readDirectoryFile!(d, f),
+            },
+            root
+          );
+          if (games.length > 0) {
+            setFolderGames(games);
+          }
+        } catch {
+          // Non-fatal if vault folder is empty on first run
+        }
+      }
     });
     void handleConnect('desktop', true);
   }, [desktopBridge, handleConnect]);
@@ -566,6 +583,11 @@ export default function App() {
           liveEmulatorSaveBytes,
           keepRtcInSave: settings.rtcDataInSaveFile,
           reason: 'play-sync',
+          writeNativeFile: desktopBridge?.writeDirectoryFile
+            ? async (dirPath, relFile, bytes) => {
+                await desktopBridge.writeDirectoryFile!(dirPath, relFile, Array.from(bytes));
+              }
+            : undefined,
         });
         // Update activeFolderGame's known save filenames if this created the very first .sav
         if (activeFolderGame.allSaveFileNames.length === 0 && res.writtenSaveFiles.length > 0) {
@@ -585,17 +607,63 @@ export default function App() {
           'success',
           `Saved ${res.writtenSaveFiles.join(', ')}${res.writtenRtcFile ? ` + ${res.writtenRtcFile}` : ''} to ${activeFolderGame.folderName}`
         );
+        if (activeFolderGame.isInsideVault && desktopBridge?.runSaveSync) {
+          void desktopBridge.runSaveSync('icloud', 'push').then((syncRes) => {
+            if (syncRes.ok) {
+              addLocalLog('success', 'Auto-synced updated vault save & RTC to iCloud / RetroArch', syncRes.summary);
+            }
+          });
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         setErrorBanner(msg);
         addLocalLog('error', 'Failed to write save back to local folder', msg);
       }
     },
-    [activeFolderGame, settings.rtcDataInSaveFile, addLocalLog]
+    [activeFolderGame, settings.rtcDataInSaveFile, desktopBridge, addLocalLog]
   );
 
   const openPlayableLocalFolder = useCallback(async () => {
     setErrorBanner(null);
+    if (
+      desktopBridge?.pickDirectory &&
+      desktopBridge?.scanDirectory &&
+      desktopBridge?.readDirectoryFile
+    ) {
+      const pickedPath = await desktopBridge.pickDirectory();
+      if (!pickedPath) return;
+      setBusy(true);
+      try {
+        const { folderName: pickedName, games } = await scanNativeDesktopDirectory(
+          {
+            scanDirectory: (p) => desktopBridge.scanDirectory!(p),
+            readDirectoryFile: (d, f) => desktopBridge.readDirectoryFile!(d, f),
+          },
+          pickedPath
+        );
+        setFolderHandle(null);
+        setFolderName(pickedName);
+        setFolderGames(games);
+        setBusy(false);
+        if (games.length === 1) {
+          await handleLaunchFolderGame(games[0]);
+        } else if (games.length > 1) {
+          setActiveTab('player');
+          addLocalLog(
+            'success',
+            `Loaded ${games.length} games from ${pickedName} — click Play to launch with connected .sav`
+          );
+        } else {
+          setErrorBanner(`No .gb, .gbc, or .gba ROM files found in "${pickedName}".`);
+        }
+      } catch (err) {
+        setBusy(false);
+        const msg = err instanceof Error ? err.message : String(err);
+        setErrorBanner(msg);
+      }
+      return;
+    }
+
     const picker = (window as DirectoryPickerWindow).showDirectoryPicker;
     if (!picker) {
       fallbackFolderInputRef.current?.click();
@@ -629,7 +697,7 @@ export default function App() {
       setBusy(false);
       if (err instanceof Error && err.name === 'AbortError') return;
     }
-  }, [handleLaunchFolderGame, addLocalLog]);
+  }, [desktopBridge, handleLaunchFolderGame, addLocalLog]);
 
   const handleFallbackFolderInput = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -659,11 +727,13 @@ export default function App() {
   );
 
   const handlePickFolder = async () => {
+    await openPlayableLocalFolder();
+  };
+
+  const handleOpenVaultInOs = async () => {
     if (desktopBridge) {
       await desktopBridge.openVaultFolder();
-      return;
     }
-    await openPlayableLocalFolder();
   };
 
   const handleDumpRom = async () => {
@@ -1606,6 +1676,7 @@ export default function App() {
         onConnectMock={() => void handleConnect('mock')}
         onDisconnect={() => void handleDisconnect()}
         onPickFolder={() => void handlePickFolder()}
+        onOpenVaultInOs={isDesktop ? () => void handleOpenVaultInOs() : undefined}
       />
 
       {isBrowserUnsupported && (
@@ -1762,10 +1833,13 @@ export default function App() {
           onSyncSaveToCart={(bytes, label) => void handleSafeWriteSave(bytes, label, true)}
           onLoadRomFromCart={() => void handlePlayInApp(false)}
           onForceRedumpRom={() => void handlePlayInApp(true)}
-          onConnectReader={!isDesktop ? () => void handleConnect('webusb') : undefined}
+          onConnectReader={() => void handleConnect(isDesktop ? 'desktop' : 'webusb')}
           folderGames={folderGames}
           activeFolderGameId={activeFolderGame?.id ?? null}
-          canSaveToFolder={Boolean(activeFolderGame?.dirHandle)}
+          canSaveToFolder={Boolean(
+            activeFolderGame?.dirHandle ||
+              (activeFolderGame?.nativeDirPath && desktopBridge?.writeDirectoryFile)
+          )}
           onLaunchFolderGame={(game) => void handleLaunchFolderGame(game)}
           onSaveToFolder={(bytes) => void handleSaveToLocalFolder(bytes)}
           onPickLocalFolder={() => void openPlayableLocalFolder()}
