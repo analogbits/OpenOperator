@@ -204,3 +204,87 @@ test('writeRtcAndVerify blocks reproductions and flashcarts by default, allows f
   const allowed = await client.writeRtcAndVerify(flashcart, new Uint8Array(64), { allowFlashcart: true });
   assert.equal(allowed.byteLength, 64);
 });
+
+test('safeWriteSave calibrates Pokémon Silver Pokégear to live cartridge RTC so time keeps ticking on Analogue Pocket', async () => {
+  const mock = new MockOperator('pokemon-crystal');
+  // Override header to Pokémon Silver (AAXE) and live hardware RTC to Day 0, 21:14:03
+  const origCartStatus = mock.cartStatus.bind(mock);
+  const origSessionBegin = mock.sessionBegin.bind(mock);
+  const patchHdr = (c: Awaited<ReturnType<typeof origCartStatus>>) => {
+    const hdr = c.headerBytes.slice();
+    const title = 'POKEMON_SLVAAXE';
+    for (let i = 0; i < title.length && 0x34 + i < hdr.length; i++) {
+      hdr[0x34 + i] = title.charCodeAt(i);
+    }
+    return { ...c, headerBytes: hdr };
+  };
+  mock.cartStatus = async () => patchHdr(await origCartStatus());
+  mock.sessionBegin = async () => patchHdr(await origSessionBegin());
+
+  let hwRtc = new Uint8Array(64);
+  const hwDv = new DataView(hwRtc.buffer);
+  hwDv.setUint32(0, 3, true); // sec = 03
+  hwDv.setUint32(4, 14, true); // min = 14
+  hwDv.setUint32(8, 21, true); // hour = 21
+  hwDv.setUint32(12, 0, true); // dayLow = 0 (Sunday raw counter)
+  hwDv.setUint32(16, 0, true); // dayHigh = 0, HALT = 0 (ticking!)
+  mock.readRtc = async () => hwRtc.slice();
+  mock.writeRtc = async (_cart, data) => {
+    hwRtc = data.slice();
+  };
+
+  // Emulator save has wStart = (0, 0, 0, 0) from Force RTC (emulator virtual day=5)
+  const emuSave = new Uint8Array(32768 + 48);
+  emuSave[0x2009] = 0x3b;
+  emuSave[0x200a] = 0x8f;
+  let sum = 0;
+  for (let i = 0x2009; i < 0x2d69; i++) sum = (sum + emuSave[i]) & 0xffff;
+  emuSave[0x2d69] = sum & 0xff;
+  emuSave[0x2d6a] = (sum >> 8) & 0xff;
+
+  const client = await OpenOperatorClient.fromOperator(mock, 'Test');
+  const cart = await client.inspectCartridge(true);
+  const syncWallClock = new Date(2027, 0, 1, 21, 14, 21); // Friday Jan 1, 2027 21:14:21
+
+  const res = await client.safeWriteSave({
+    expectedCart: cart,
+    data: emuSave,
+    preserveHardwareRtc: true,
+    targetDate: syncWallClock,
+    onBeforeWriteBackup: async () => {},
+  });
+
+  assert.equal(res.verified, true);
+  assert.equal(res.patchedGen2Clock, true);
+  assert.equal(res.writtenSaveBytes.byteLength, 32768);
+
+  const wDay = res.writtenSaveBytes[0x2044];
+  const wHour = res.writtenSaveBytes[0x2045];
+  const wMin = res.writtenSaveBytes[0x2046];
+  const wSec = res.writtenSaveBytes[0x2047];
+
+  // Now simulate unplugging the cartridge for 10 minutes (600s) and booting on Analogue Pocket!
+  // Hardware RTC ticks from (Day 0, 21:14:03) -> (Day 0, 21:24:03)
+  const pocketHwDay = 0;
+  const pocketHwHour = 21;
+  const pocketHwMin = 24;
+  const pocketHwSec = 3;
+
+  // Pokémon Silver Pokégear carry addition: (hw + wStart)
+  let totalSec = pocketHwSec + wSec;
+  const carryMin = Math.floor(totalSec / 60);
+  totalSec %= 60;
+  let totalMin = pocketHwMin + wMin + carryMin;
+  const carryHour = Math.floor(totalMin / 60);
+  totalMin %= 60;
+  let totalHour = pocketHwHour + wHour + carryHour;
+  const carryDay = Math.floor(totalHour / 24);
+  totalHour %= 24;
+  const pocketWeekday = (pocketHwDay + wDay + carryDay) % 7;
+
+  // Must equal FRIDAY (5) 21:24:21 — exact real-world time 10 minutes later!
+  assert.equal(pocketWeekday, 5);
+  assert.equal(totalHour, 21);
+  assert.equal(totalMin, 24);
+  assert.equal(totalSec, 21);
+});

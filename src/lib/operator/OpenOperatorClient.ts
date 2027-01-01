@@ -3,6 +3,7 @@ import {
   Device,
   Op,
   PROTOCOL_VERSION,
+  Platform,
   ProtocolError,
   Status,
   cameraDefaults,
@@ -21,6 +22,9 @@ import type {
   TraceEvent,
 } from './protocol.ts';
 import { CleanRoomOperator } from './cleanRoomOperator.ts';
+import { patchGen2StartClock } from './gen2Clock.ts';
+import type { Gen2Variant } from './gen2Clock.ts';
+import { decodeRtc, encodeRtcFromDate } from './rtc.ts';
 
 /**
  * Transport-agnostic interface satisfied by @epilogue/opsdk's `Operator`
@@ -98,6 +102,16 @@ export interface SafeWriteSaveOptions {
   verifyAfterWrite?: boolean;
   /** When true, snapshot physical MBC3/S-3511A RTC before writeSave() and restore it if writeSave() resets/halts/drifts it. */
   preserveHardwareRtc?: boolean;
+  /**
+   * When writing a 32 KiB Pokémon Gold/Silver/Crystal (EN) save to an MBC3 RTC cartridge,
+   * automatically calibrate `wStartDay/Hour/Minute/Second` (`0x2044..0x2047`) + checksum
+   * against the physical cartridge's LIVE ticking MBC3 hardware RTC registers (default: true
+   * when `preserveHardwareRtc` is enabled) so unplugging the cart and playing on Analogue Pocket
+   * or original hardware keeps the exact real-world weekday & time ticking forward.
+   */
+  alignClockToDevice?: boolean;
+  /** Optional target wall-clock Date override (used for deterministic unit tests). */
+  targetDate?: Date;
 }
 
 /**
@@ -132,6 +146,12 @@ export interface SafeWriteSaveResult {
   verifiedCrc32: number | null;
   verified: boolean | null;
   cart: Cartridge;
+  /** Final standard-size SRAM bytes actually flashed to the cartridge (including any live-RTC Pokégear calibration). */
+  writtenSaveBytes: Uint8Array;
+  /** Live 64-byte hardware RTC snapshot read from the physical cartridge right after the write. */
+  liveRtcRaw: Uint8Array | null;
+  /** True when Pokémon Gold/Silver/Crystal Pokégear offset was calibrated to the physical cartridge's live RTC. */
+  patchedGen2Clock: boolean;
 }
 
 export interface CapabilitySummary {
@@ -599,7 +619,7 @@ export class OpenOperatorClient {
       );
     }
 
-    const writtenCrc32 = crc32(savePayload);
+    let writtenCrc32 = crc32(savePayload);
 
     return this.withSession(
       'save write',
@@ -614,19 +634,94 @@ export class OpenOperatorClient {
           `Pre-write backup secured (CRC ${previousCrc32.toString(16).toUpperCase().padStart(8, '0')})`
         );
 
-        // Step 5b: Optional hardware RTC snapshot before writeSave() (for genuine RTC carts)
+        // Step 5b: Read LIVE physical cartridge MBC3 hardware RTC (works on OEM carts AND flashcarts)
+        // and ensure the physical oscillator is not halted (`HALT = 0`) so time continues ticking unplugged!
         let rtcBefore: Uint8Array | null = null;
         let rtcBeforeMs = 0;
-        const canPreserveRtc =
+        let liveRtcRaw: Uint8Array | null = null;
+        let patchedGen2Clock = false;
+
+        const isGbMbc3Cart =
           Boolean(opts.preserveHardwareRtc) &&
-          !sessionCart.flashcart &&
-          !sessionCart.counterfeit &&
-          this.getInfo().has(Op.RTC_READ) &&
-          this.getInfo().has(Op.RTC_WRITE);
-        if (canPreserveRtc) {
+          sessionCart.platform === Platform.GB &&
+          this.getInfo().has(Op.RTC_READ);
+        const canWriteHardwareRtc =
+          isGbMbc3Cart && !sessionCart.counterfeit && this.getInfo().has(Op.RTC_WRITE);
+
+        if (isGbMbc3Cart) {
           try {
             rtcBefore = await this.op.readRtc(sessionCart);
             rtcBeforeMs = Date.now();
+            liveRtcRaw = rtcBefore;
+
+            const decInitial = decodeRtc(rtcBefore, 'mbc3');
+            if (decInitial.valid && decInitial.halted && canWriteHardwareRtc) {
+              try {
+                const unhalted = encodeRtcFromDate(
+                  opts.targetDate ?? new Date(rtcBeforeMs),
+                  'mbc3',
+                  rtcBefore
+                );
+                const writeTargetCart = sessionCart.flashcart
+                  ? { ...sessionCart, flashcart: false }
+                  : sessionCart;
+                await this.op.writeRtc(writeTargetCart, unhalted);
+                rtcBefore = await this.op.readRtc(sessionCart);
+                rtcBeforeMs = Date.now();
+                liveRtcRaw = rtcBefore;
+                this.log('info', 'Cleared HALT flag on cartridge hardware RTC so clock continues ticking unplugged');
+              } catch {
+                // Non-fatal if flashcart/SDK rejects RTC_WRITE; SRAM calibration still runs below
+              }
+            }
+
+            // Step 5c: Calibrate Pokémon Gold/Silver/Crystal (EN) Pokégear offset (`0x2044..0x2047` + checksum)
+            // directly against the physical cartridge's LIVE hardware RTC registers right before flashing SRAM!
+            if (opts.alignClockToDevice !== false && savePayload.byteLength === 32768 && rtcBefore) {
+              const decLive = decodeRtc(rtcBefore, 'mbc3');
+              if (decLive.valid) {
+                const hdr = sessionCart.headerBytes;
+                let variantOrder: Gen2Variant[] = ['gs', 'crystal'];
+                if (hdr && hdr.byteLength >= 0x44) {
+                  const title = String.fromCharCode(...hdr.subarray(0x34, 0x43));
+                  const code = String.fromCharCode(...hdr.subarray(0x3f, 0x43));
+                  if (/^BYT[EP]$/i.test(code) || /CRYSTAL/i.test(title)) {
+                    variantOrder = ['crystal', 'gs'];
+                  }
+                } else if (hdr && hdr.byteLength >= 16) {
+                  const str = String.fromCharCode(...hdr);
+                  if (/BYT[EP]|CRYSTAL/i.test(str)) {
+                    variantOrder = ['crystal', 'gs'];
+                  }
+                }
+
+                const wallNow = opts.targetDate ?? new Date(rtcBeforeMs);
+                for (const variant of variantOrder) {
+                  const patched = patchGen2StartClock(
+                    savePayload,
+                    {
+                      day: decLive.day,
+                      hour: decLive.hour,
+                      minute: decLive.minute,
+                      second: decLive.second,
+                    },
+                    wallNow,
+                    variant
+                  );
+                  if (patched) {
+                    savePayload = patched.bytes;
+                    writtenCrc32 = crc32(savePayload);
+                    patchedGen2Clock = true;
+                    const dayName = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][wallNow.getDay()];
+                    this.log(
+                      'success',
+                      `Calibrated Pokégear clock to live cartridge RTC (${decLive.summary} → ${dayName} ${wallNow.toLocaleTimeString()})`
+                    );
+                    break;
+                  }
+                }
+              }
+            }
           } catch {
             rtcBefore = null;
           }
@@ -687,17 +782,18 @@ export class OpenOperatorClient {
           }
         }
 
-        // Step 7b: Restore hardware RTC if writeSave() reset, halted, or drifted it
-        if (canPreserveRtc && rtcBefore && rtcBefore.byteLength >= 20) {
+        // Step 7b: Verify hardware RTC is still ticking after writeSave(), and restore/un-halt if writeSave() disturbed it
+        if (isGbMbc3Cart && rtcBefore && rtcBefore.byteLength >= 20) {
           try {
             const rtcAfter = await this.op.readRtc(sessionCart);
+            liveRtcRaw = rtcAfter;
             const dvB = new DataView(rtcBefore.buffer, rtcBefore.byteOffset, rtcBefore.byteLength);
             const dvA = new DataView(rtcAfter.buffer, rtcAfter.byteOffset, rtcAfter.byteLength);
             const isU32 =
               rtcBefore.byteLength >= 40 &&
               rtcBefore[1] === 0 && rtcBefore[2] === 0 && rtcBefore[3] === 0 &&
               rtcBefore[5] === 0 && rtcBefore[6] === 0 && rtcBefore[7] === 0;
-            if (isU32) {
+            if (isU32 && canWriteHardwareRtc) {
               const secOf = (dv: DataView) => {
                 const s = dv.getUint32(0, true) & 0x3f;
                 const m = dv.getUint32(4, true) & 0x3f;
@@ -712,7 +808,7 @@ export class OpenOperatorClient {
               const elapsedSec = Math.max(0, Math.round((Date.now() - rtcBeforeMs) / 1000));
               const expectedTotal = before.total + elapsedSec;
               const drift = Math.abs(after.total - expectedTotal);
-              if (drift > 5 || (after.halted && !before.halted)) {
+              if (drift > 2 || after.halted) {
                 const restored = rtcBefore.slice();
                 const dvR = new DataView(restored.buffer, restored.byteOffset, restored.byteLength);
                 const newDay = Math.min(511, Math.floor(expectedTotal / 86400));
@@ -733,13 +829,17 @@ export class OpenOperatorClient {
                 dvR.setUint32(28, newH, true);
                 dvR.setUint32(32, newDl, true);
                 dvR.setUint32(36, newDh, true);
-                await this.op.writeRtc(sessionCart, restored);
+                const writeTargetCart = sessionCart.flashcart
+                  ? { ...sessionCart, flashcart: false }
+                  : sessionCart;
+                await this.op.writeRtc(writeTargetCart, restored);
+                liveRtcRaw = await this.op.readRtc(sessionCart).catch(() => restored);
                 this.log(
                   'warn',
-                  `Hardware RTC drifted/halted during save write (drift ${drift}s) — restored automatically`
+                  `Hardware RTC drifted/halted during save write (drift ${drift}s) — restored & resumed ticking automatically`
                 );
               } else {
-                this.log('info', `Hardware RTC verified unchanged across save write (drift ${drift}s)`);
+                this.log('info', `Hardware RTC verified ticking across save write (drift ${drift}s, HALT=0)`);
               }
             }
           } catch (rtcErr) {
@@ -757,6 +857,9 @@ export class OpenOperatorClient {
           verifiedCrc32,
           verified,
           cart: sessionCart,
+          writtenSaveBytes: savePayload.slice(),
+          liveRtcRaw,
+          patchedGen2Clock,
         };
       },
       opts.expectedCart

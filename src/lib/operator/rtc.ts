@@ -181,10 +181,11 @@ export function encodeRtcFromDate(
 
   if (format === 'mbc3') {
     const startOfYear = new Date(date.getFullYear(), 0, 1);
-    const dayOfYear = Math.min(
-      511,
-      Math.max(0, Math.floor((date.getTime() - startOfYear.getTime()) / 86_400_000))
+    const rawDayOfYear = Math.max(
+      0,
+      Math.floor((date.getTime() - startOfYear.getTime()) / 86_400_000)
     );
+    const dayOfYear = Math.min(511, rawDayOfYear + startOfYear.getDay());
     const dayLow = dayOfYear & 0xff;
     if (isMbc3U32Layout(previousRaw)) {
       const prevDh = readU32LE(previousRaw, 16) & 0xff;

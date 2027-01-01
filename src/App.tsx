@@ -1071,19 +1071,23 @@ export default function App() {
         matched: result.verified,
       });
 
-      // Keep canonical .local.sav (+ separate .local.rtc sidecar) aligned with what was just written
-      // BEFORE running runSaveSync(), so iCloud / Mac RetroArch / Pocket SD always get the latest save & clock.
+      if (result.liveRtcRaw) {
+        setPlayerCartRtcRaw(result.liveRtcRaw);
+      }
+
+      // Keep canonical .local.sav (+ separate .local.rtc sidecar) aligned with the EXACT calibrated
+      // save & live post-write cartridge RTC BEFORE running runSaveSync(), so Analogue Pocket,
+      // iCloud / Mac RetroArch, and OpenOperator stay 100% in lockstep and continue ticking!
       if (desktopBridge) {
-        const cleanWritten = settings.rtcDataInSaveFile
-          ? bytes
-          : stripRtcFooter(bytes, cartInfo.saveSizeBytes).bytes;
+        const cleanWritten = result.writtenSaveBytes;
         await desktopBridge.vaultWriteFile(
           cartInfo.safeFolderName,
           `${cartInfo.safeFolderName}.local.sav`,
           Array.from(cleanWritten)
         );
-        if (cartInfo.hasRtc && playerCartRtcRaw) {
-          await persistRtcSidecar(cartInfo.safeFolderName, playerCartRtcRaw);
+        const freshRtc = result.liveRtcRaw ?? playerCartRtcRaw;
+        if (cartInfo.hasRtc && freshRtc) {
+          await persistRtcSidecar(cartInfo.safeFolderName, freshRtc);
         }
       }
 
