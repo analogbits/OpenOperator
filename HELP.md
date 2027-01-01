@@ -1,0 +1,78 @@
+# OpenOperator — User Guide & Help
+
+Welcome to **OpenOperator**, an offline-first companion app for the **Epilogue GB Operator** and embedded **mGBA** player. It works on **macOS, Windows, Linux**, and directly in your browser at **[https://analogbits.github.io/OpenOperator/](https://analogbits.github.io/OpenOperator/)**.
+
+---
+
+## 1. Three Ways to Use OpenOperator
+
+### A. With a Real GB Operator & Cartridge
+- **Desktop app (macOS / Windows / Linux):** Connects automatically on launch over native USB serial (close **Epilogue Playback** first — only one app can hold the USB port at a time).
+- **Web app:** Open **[https://analogbits.github.io/OpenOperator/](https://analogbits.github.io/OpenOperator/)** in **Chrome, Edge, Brave, or Arc** and click **Connect WebUSB** or **Connect Web Serial** in the top bar.
+
+### B. Play Local ROMs (No Cartridge Needed)
+1. Go to **`Play In App (mGBA)`**.
+2. Click **`Open ROM`** and select any `.gb`, `.gbc`, or `.gba` file from your computer.
+3. Play with LCD filters, save states (`S1`/`S2`/`S3`), rewind, fast-forward (`1×–8×`), and USB/Bluetooth controllers.
+
+### C. Demo / Simulate Mode (No Hardware Needed)
+- In the top Connection Bar, pick a preset next to **`Simulate`** and click it to explore every tab offline (Inspector, Save Manager, Peripherals, Diagnostics, Pocket Camera).
+
+---
+
+## 2. Tabs Overview
+
+| Tab | What it does |
+| :--- | :--- |
+| **Inspector & Backup** | View header title, region, MBC/save chip, RTC/rumble/camera flags, ROM/save CRCs, artwork, **`Dump ROM`**, **`Backup Save (.sav)`**, **`Clear Cache`**, **`Force Re-dump`**, and **`Play Now`**. |
+| **Play In App (mGBA)** | Built-in Game Boy / GBC / GBA emulator with Analogue Pocket-style LCD filters, pixel grid slider, aspect ratio, rewind, fast-forward, save states, controller support, and **`Sync Save`** back to cartridge. |
+| **Save Manager** | Browse timestamped backups, download `.sav` files, restore any backup safely (mandatory pre-write backup + byte/CRC read-back verification), and (Desktop) directional sync buttons for **iCloud / RetroArch** and **Analogue Pocket SD**. |
+| **Play & Sync (External)** | Export a matching `<title>.<ext>` + `<title>.sav` pair to open in SameBoy, mGBA, or RetroArch, then write the updated save back. |
+| **Pocket Camera** | Decode all 30 Game Boy Camera photo slots (including soft-deleted slots) and export crisp PNGs. |
+| **Peripherals** | Read/sync cartridge **Real-Time Clock (RTC)**, calculate **Pokémon Gen 2 Clock Reset Passwords**, test **Rumble**, and poll **Sensors** (Boktai solar, gyro, tilt, MBC7 accelerometer). |
+| **Diagnostics** | 100% read-only health check: auto-refreshes the inserted cart, checks header checksum, double-read pin stability, authenticity, save entropy/CRC, battery/RTC tick health, and **2-pass ROM bank diff** with a plain-English **What's Wrong & Recommended Next Steps** summary. |
+| **Flasher** | Helper panel for FlashGBX CLI workflows and launching Epilogue Playback when needed. |
+
+---
+
+## 3. Player & Safety Settings (`Play In App → Settings → Saves & Safety`)
+
+- **Cache ROMs Locally** *(default: On)* — Reuses verified ROM dumps for instant launches. Always checks byte size, GB/GBC `0x148`/`0x149` header bytes, and live 512 B header match before trusting a cached ROM.
+- **Auto-Sync Save on Stop** *(default: On)* — Safely flashes your updated `.sav` back to the cartridge when pressing Stop (creates a pre-write backup first).
+- **Verify Save is Read Properly** *(default: On)* — Performs a multi-read byte-for-byte comparison when dumping saves to prevent corrupt reads.
+- **Verify Save After Writing Process** *(default: On)* — Reads back and byte/CRC-verifies SRAM immediately after every write.
+- **RTC data in save file** *(default: Off)* — Keeps `.sav` files strictly standard size (`32,768` B for GB/GBC) for 100% compatibility with real hardware, Analogue Pocket, and emulators. Desktop mode stores a separate 48-byte `.local.rtc` sidecar for RetroArch/iCloud sync.
+- **RTC Battery State Emulation** *(default: On)* — Mirrors a physical cart's dry/healthy battery state in mGBA. Turn off to allow time-based events on dry-battery carts.
+- **Dead-Battery Mode** *(default: Off)* — Leave **Off** for carts with a healthy battery so OpenOperator always boots from the live cartridge save and RTC. Turn **On** only if a cart's battery is dead and can't retain saves.
+
+---
+
+## 4. Real-Time Clock (RTC) & Pokémon Gold / Silver / Crystal
+
+1. Open **Peripherals → Real-Time Clock (RTC)** and click **`1. Read RTC`**.
+2. On a **flashcart with a real MBC3 RTC** (like **BennVenn MBC3000**), tick **`Allow RTC sync on flashcart`**. *(Unknown reproductions/bootlegs remain blocked.)*
+3. Click **`Sync Hardware RTC to System Time`**.
+   - OpenOperator backs up your live save first, writes your laptop's exact time to the hardware RTC, verifies read-back, and updates `.local.rtc`.
+   - For **Pokémon Gold, Silver, and Crystal (EN)**, OpenOperator **automatically patches** the in-save Pokégear clock offset (`0x2044..0x2047`) and recomputes the 16-bit checksum — **no `Down + Select + B` passcode step needed**.
+   - *(The Gen 2 Clock Reset Password tool remains available below it as a manual fallback.)*
+
+---
+
+## 5. Keyboard & Controller Controls (`Play In App`)
+
+| Action | Keyboard | Gamepad |
+| :--- | :--- | :--- |
+| D-Pad | `Arrow Keys` | D-Pad / Left Stick |
+| A / B | `X` / `Z` | South / East button |
+| Start / Select | `Enter` / `Backspace` | Start / Select |
+| L / R | `A` / `S` | LB / RB |
+
+---
+
+## 6. Troubleshooting
+
+- **`OpsdkError: serial port closed` / Won't connect:** Close Epilogue Playback, unplug/replug the USB cable, and reconnect. OpenOperator catches hot-unplugs cleanly without spamming errors.
+- **ROM CRC mismatch in Diagnostics:** Check the **What's Wrong & Recommended Next Steps** box. A Pass 1 glitch where Pass 2 matches means the ROM chip is healthy. Persistent diffs across banks indicate dirty contact pins — clean gently with **90%+ isopropyl alcohol** and re-seat firmly.
+- **`Custom / Hack` badge on a flashcart or repro:** Normal for ROM hacks (e.g., Clear Crystal) and rewritable flashcarts. OpenOperator skips stock retail box art so modified builds don't collide with official retail metadata. Use **`Force Re-dump`** or **`Clear Cache`** if switching builds that share the same header title/code.
+- **Linux permissions:** Add your user to `dialout` (`sudo usermod -aG dialout "$USER"`) for serial access, or add a udev rule for vendor ID `0x16d0` for WebUSB.
+- **Can't play in Safari/Firefox with real hardware?** WebUSB/Web Serial requires **Chrome, Edge, Brave, or Arc** — or use the standalone Desktop app. Local ROMs and Simulate Mode work in all browsers.

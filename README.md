@@ -6,6 +6,7 @@ An open-source, **offline-first** replacement for Epilogue Playback built on the
   - Real GB Operator hardware via **WebUSB / Web Serial** in **Chrome, Edge, Brave, and Arc**
   - **Embedded mGBA (WebAssembly)** powered by COOP/COEP via `coi-serviceworker.js`
   - **Demo / Simulate Mode** works in any browser (including Safari, Firefox, and mobile)
+- **Full User Guide:** See [HELP.md](HELP.md) (also built right into the app's **Help** tab).
 - **Desktop Apps (macOS / Windows / Linux):**
   - Built automatically by GitHub Actions (**Actions → Build Desktop Apps**):
     - **macOS (`arm64`):** `.dmg`, `.zip`

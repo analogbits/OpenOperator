@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Activity, Camera, Cpu, Gamepad2, HardDrive, HardDriveUpload, History, Play } from 'lucide-react';
+import { Activity, BookOpen, Camera, Cpu, Gamepad2, HardDrive, HardDriveUpload, History, Play } from 'lucide-react';
 import type { Cartridge } from './lib/operator/protocol';
 import {
   DesktopOperator,
@@ -42,6 +42,7 @@ import { CameraPanel } from './components/CameraPanel';
 import { PeripheralsPanel } from './components/PeripheralsPanel';
 import { DiagnosticsPanel } from './components/DiagnosticsPanel';
 import { FlasherPanel } from './components/FlasherPanel';
+import { HelpPanel } from './components/HelpPanel';
 import { ActivityLog } from './components/ActivityLog';
 import {
   analyzeSaveHealth,
@@ -60,7 +61,7 @@ import type { DiagnosticCheck, DiagnosticReport, SaveCondition } from './lib/ope
 import { parseGen2ClockInfo, patchGen2StartClock } from './lib/operator/gen2Clock';
 import { decodeRtc, detectRtcFormat } from './lib/operator/rtc';
 
-type TabId = 'inspector' | 'player' | 'saves' | 'play' | 'camera' | 'peripherals' | 'diagnostics' | 'flasher';
+type TabId = 'inspector' | 'player' | 'saves' | 'play' | 'camera' | 'peripherals' | 'diagnostics' | 'flasher' | 'help';
 
 const isBrowserUnsupported =
   typeof window !== 'undefined' &&
@@ -1526,6 +1527,12 @@ export default function App() {
         >
           <HardDriveUpload size={15} /> Flasher
         </button>
+        <button
+          className={`tab ${activeTab === 'help' ? 'active' : ''}`}
+          onClick={() => setActiveTab('help')}
+        >
+          <BookOpen size={15} /> Help
+        </button>
       </nav>
 
       {activeTab === 'inspector' && (
@@ -1711,6 +1718,8 @@ export default function App() {
       {activeTab === 'flasher' && (
         <FlasherPanel busy={busy} onLog={addLocalLog} />
       )}
+
+      {activeTab === 'help' && <HelpPanel />}
 
       <ActivityLog entries={logs} onClear={() => setLogs([])} />
     </div>
