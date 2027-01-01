@@ -32,7 +32,7 @@ import type {
 
 export interface ByteTransport {
   write(data: Uint8Array): Promise<void>;
-  read(maxBytes: number, timeoutMs: number): Promise<Uint8Array>;
+  read(): Promise<Uint8Array | null>;
   close?(): Promise<void>;
 }
 
@@ -43,6 +43,7 @@ interface UsbEndpointLike {
 }
 
 interface UsbAlternateLike {
+  interfaceClass?: number;
   endpoints: UsbEndpointLike[];
 }
 
@@ -56,8 +57,10 @@ interface UsbDeviceLike {
   open(): Promise<void>;
   selectConfiguration(config: number): Promise<void>;
   claimInterface(iface: number): Promise<void>;
+  releaseInterface?(iface: number): Promise<void>;
   transferOut(ep: number, data: BufferSource): Promise<unknown>;
-  transferIn(ep: number, length: number): Promise<{ data?: DataView }>;
+  transferIn(ep: number, length: number): Promise<{ data?: DataView; status?: 'ok' | 'stall' | 'babble' }>;
+  clearHalt?(direction: 'in' | 'out', ep: number): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -77,9 +80,21 @@ interface SerialApiLike {
 }
 
 const UNSTABLE_SIG = [0x55, 0xde, 0xc0, 0xde, 0xdb, 0xa1, 0x1a, 0xd5];
+const ABORT_SIG = [0x41, 0x42, 0x4f, 0x52, 0x54, 0x21, 0x21, 0x21]; // "ABORT!!!"
+const ERROR_SIG = [0x55, 0xaa];
 const REPLY_READY = 0x00;
 const REPLY_DONE = 0x01;
 const REPLY_PROCEED = 0x02;
+const USB_VENDOR_CLASS = 0xff;
+const USB_READS_IN_FLIGHT = 8;
+const USB_READ_SIZE = 65536;
+const STALE_QUIET_MS = 300;
+
+function hexPreview(bytes: Uint8Array, count = 8): string {
+  return Array.from(bytes.subarray(0, count))
+    .map((b) => b.toString(16).toUpperCase().padStart(2, '0'))
+    .join(' ');
+}
 
 function isZeroTail(p: Uint8Array, from: number): boolean {
   for (let i = from; i < p.length; i++) if (p[i] !== 0) return false;
@@ -98,61 +113,124 @@ function isUnstablePacket(p: Uint8Array): boolean {
   return UNSTABLE_SIG.every((v, i) => p[i] === v) && isZeroTail(p, UNSTABLE_SIG.length);
 }
 
-class BufferedReader {
+/**
+ * Pump-based byte stream that keeps a single reader loop active so draining
+ * stale bytes never orphans a pending read that could swallow the next reply.
+ */
+class ByteStream {
   private readonly transport: ByteTransport;
-  private queue: Uint8Array[] = [];
+  private chunks: Uint8Array[] = [];
   private buffered = 0;
+  private waiter: (() => void) | null = null;
+  private closed = false;
+  private error: unknown = null;
+  private lostErr: (Error & { lost?: boolean }) | null = null;
 
   constructor(transport: ByteTransport) {
     this.transport = transport;
+    void this.pump();
   }
 
-  async drain(quietMs: number): Promise<void> {
-    this.queue = [];
-    this.buffered = 0;
-    const deadline = Date.now() + quietMs;
-    while (Date.now() < deadline) {
-      const remaining = Math.max(10, deadline - Date.now());
+  private async pump(): Promise<void> {
+    for (;;) {
+      let chunk: Uint8Array | null;
       try {
-        const chunk = await this.transport.read(PKT_SIZE, remaining);
-        if (chunk.length === 0) break;
-      } catch {
-        break;
+        chunk = await this.transport.read();
+      } catch (err) {
+        if (!(err as { lost?: boolean })?.lost) {
+          this.error = err;
+          break;
+        }
+        this.lostErr = err as Error;
+        this.wake();
+        continue;
       }
+      if (!chunk) break;
+      if (chunk.length > 0) {
+        this.chunks.push(chunk);
+        this.buffered += chunk.length;
+        this.wake();
+      }
+    }
+    this.closed = true;
+    this.wake();
+  }
+
+  private wake(): void {
+    const w = this.waiter;
+    this.waiter = null;
+    if (w) w();
+  }
+
+  private waitData(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.waiter = null;
+        resolve();
+      }, Math.max(0, ms));
+      this.waiter = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+  }
+
+  private take(count: number): Uint8Array {
+    const out = new Uint8Array(count);
+    let written = 0;
+    while (written < count) {
+      const head = this.chunks[0];
+      const need = count - written;
+      if (head.length <= need) {
+        out.set(head, written);
+        written += head.length;
+        this.chunks.shift();
+      } else {
+        out.set(head.subarray(0, need), written);
+        this.chunks[0] = head.subarray(need);
+        written += need;
+      }
+    }
+    this.buffered -= count;
+    return out;
+  }
+
+  async drain(quietMs: number): Promise<number> {
+    let total = 0;
+    for (;;) {
+      if (this.buffered > 0) {
+        total += this.buffered;
+        this.take(this.buffered);
+      }
+      this.lostErr = null;
+      if (!quietMs || this.closed) return total;
+      await this.waitData(quietMs);
+      if (this.buffered === 0) return total;
     }
   }
 
   async readExact(count: number, timeoutMs: number): Promise<Uint8Array> {
     const deadline = Date.now() + timeoutMs;
     while (this.buffered < count) {
+      if (this.lostErr) {
+        const err = this.lostErr;
+        this.lostErr = null;
+        throw new ProtocolError(`Received data was lost (${err.message})`, {
+          code: 'io',
+          lost: true,
+        });
+      }
+      if (this.closed) {
+        const reason = this.error instanceof Error ? this.error.message : 'end of stream';
+        throw new ProtocolError(`Connection closed: ${reason}`, { code: 'io' });
+      }
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
         throw new ProtocolError(`Timed out waiting for ${count} bytes`, { code: 'timeout' });
       }
-      const chunk = await this.transport.read(count - this.buffered, remaining);
-      if (chunk.length > 0) {
-        this.queue.push(chunk);
-        this.buffered += chunk.length;
-      }
+      await this.waitData(remaining);
     }
-
-    const out = new Uint8Array(count);
-    let written = 0;
-    while (written < count) {
-      const head = this.queue[0];
-      const need = count - written;
-      if (head.length <= need) {
-        out.set(head, written);
-        written += head.length;
-        this.queue.shift();
-      } else {
-        out.set(head.subarray(0, need), written);
-        this.queue[0] = head.subarray(need);
-        written += need;
-      }
-    }
-    this.buffered -= count;
-    return out;
+    return this.take(count);
   }
 }
 
@@ -162,9 +240,8 @@ class WebSerialByteTransport implements ByteTransport {
     writable: WritableStream<Uint8Array> | null;
     close(): Promise<void>;
   };
-  private readonly reader: ReadableStreamDefaultReader<Uint8Array>;
+  private reader: ReadableStreamDefaultReader<Uint8Array>;
   private readonly writer: WritableStreamDefaultWriter<Uint8Array>;
-  private leftover = new Uint8Array(0);
 
   constructor(port: {
     readable: ReadableStream<Uint8Array> | null;
@@ -183,38 +260,22 @@ class WebSerialByteTransport implements ByteTransport {
     await this.writer.write(data);
   }
 
-  async read(maxBytes: number, timeoutMs: number): Promise<Uint8Array> {
-    if (this.leftover.length > 0) {
-      const take = Math.min(maxBytes, this.leftover.length);
-      const out = this.leftover.slice(0, take);
-      this.leftover = this.leftover.slice(take);
-      return out;
-    }
-
-    let timer: ReturnType<typeof setTimeout> | undefined;
+  async read(): Promise<Uint8Array | null> {
     try {
-      const res = await Promise.race([
-        this.reader.read(),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new ProtocolError('Serial read timeout', { code: 'timeout' })),
-            timeoutMs
-          );
-        }),
-      ]);
-      if (res.done || !res.value) return new Uint8Array(0);
-      if (res.value.length > maxBytes) {
-        this.leftover = res.value.slice(maxBytes);
-        return res.value.slice(0, maxBytes);
-      }
-      return res.value;
-    } finally {
-      if (timer) clearTimeout(timer);
+      const { value, done } = await this.reader.read();
+      return done ? null : (value ?? new Uint8Array(0));
+    } catch (err) {
+      this.reader.releaseLock();
+      if (!this.port.readable) throw err;
+      this.reader = this.port.readable.getReader();
+      const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      throw Object.assign(new Error(message), { lost: true });
     }
   }
 
   async close(): Promise<void> {
     try {
+      await this.reader.cancel().catch(() => {});
       this.reader.releaseLock();
       this.writer.releaseLock();
       await this.port.close();
@@ -224,80 +285,84 @@ class WebSerialByteTransport implements ByteTransport {
   }
 }
 
+type QueuedUsbRead = { data?: DataView; status?: 'ok' | 'stall' | 'babble'; error?: unknown };
+
 class WebUSBByteTransport implements ByteTransport {
   private readonly device: UsbDeviceLike;
+  private readonly iface: number;
   private readonly inEp: number;
   private readonly outEp: number;
-  private leftover = new Uint8Array(0);
+  private closed = false;
+  private reads: Promise<QueuedUsbRead>[] = [];
 
-  private constructor(device: UsbDeviceLike, inEp: number, outEp: number) {
+  private constructor(device: UsbDeviceLike, iface: number, inEp: number, outEp: number) {
     this.device = device;
+    this.iface = iface;
     this.inEp = inEp;
     this.outEp = outEp;
+    for (let i = 0; i < USB_READS_IN_FLIGHT; i++) this.queueRead();
+  }
+
+  private queueRead(): void {
+    this.reads.push(
+      this.device.transferIn(this.inEp, USB_READ_SIZE).then(
+        (r) => r as QueuedUsbRead,
+        (error: unknown) => ({ error })
+      )
+    );
   }
 
   static async open(device: UsbDeviceLike): Promise<WebUSBByteTransport> {
     await device.open();
     if (!device.configuration) await device.selectConfiguration(1);
-    const iface = device.configuration?.interfaces.find((i) =>
-      i.alternates.some(
-        (a) =>
-          a.endpoints.some((e) => e.direction === 'in' && e.type === 'bulk') &&
-          a.endpoints.some((e) => e.direction === 'out' && e.type === 'bulk')
-      )
+    const iface = device.configuration?.interfaces.find(
+      (i) => i.alternates[0]?.interfaceClass === USB_VENDOR_CLASS
     );
     if (!iface) {
-      throw new ProtocolError('No bulk USB interface found on device', { code: 'no_device' });
+      await device.close().catch(() => {});
+      throw new ProtocolError(
+        'This Operator firmware has no WebUSB interface — update firmware or use Web Serial.',
+        { code: 'unavailable' }
+      );
     }
-    const alt = iface.alternates.find(
-      (a) =>
-        a.endpoints.some((e) => e.direction === 'in' && e.type === 'bulk') &&
-        a.endpoints.some((e) => e.direction === 'out' && e.type === 'bulk')
-    )!;
     await device.claimInterface(iface.interfaceNumber);
-    const inEp = alt.endpoints.find((e) => e.direction === 'in' && e.type === 'bulk')!.endpointNumber;
-    const outEp = alt.endpoints.find((e) => e.direction === 'out' && e.type === 'bulk')!.endpointNumber;
-    return new WebUSBByteTransport(device, inEp, outEp);
+    const eps = iface.alternates[0].endpoints;
+    const inEp = eps.find((e) => e.direction === 'in');
+    const outEp = eps.find((e) => e.direction === 'out');
+    if (!inEp || !outEp) {
+      await device.close().catch(() => {});
+      throw new ProtocolError('WebUSB interface has no bulk IN/OUT endpoints.', { code: 'io' });
+    }
+    return new WebUSBByteTransport(device, iface.interfaceNumber, inEp.endpointNumber, outEp.endpointNumber);
   }
 
   async write(data: Uint8Array): Promise<void> {
     await this.device.transferOut(this.outEp, data as BufferSource);
   }
 
-  async read(maxBytes: number, timeoutMs: number): Promise<Uint8Array> {
-    if (this.leftover.length > 0) {
-      const take = Math.min(maxBytes, this.leftover.length);
-      const out = this.leftover.slice(0, take);
-      this.leftover = this.leftover.slice(take);
-      return out;
-    }
-
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const res = await Promise.race([
-        this.device.transferIn(this.inEp, Math.max(PKT_SIZE, maxBytes)),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new ProtocolError('WebUSB read timeout', { code: 'timeout' })),
-            timeoutMs
-          );
-        }),
-      ]);
-      const data = res.data
-        ? new Uint8Array(res.data.buffer, res.data.byteOffset, res.data.byteLength)
-        : new Uint8Array(0);
-      if (data.length > maxBytes) {
-        this.leftover = data.slice(maxBytes);
-        return data.slice(0, maxBytes);
+  async read(): Promise<Uint8Array | null> {
+    for (;;) {
+      if (this.closed) return null;
+      const next = this.reads.shift();
+      if (!next) return null;
+      const res = await next;
+      if (this.closed) return null;
+      if (res.error) throw res.error instanceof Error ? res.error : new Error('USB transfer failed');
+      this.queueRead();
+      if (res.status === 'stall') {
+        await this.device.clearHalt?.('in', this.inEp).catch(() => {});
+        continue;
       }
-      return data.slice();
-    } finally {
-      if (timer) clearTimeout(timer);
+      if (res.data?.byteLength) {
+        return new Uint8Array(res.data.buffer, res.data.byteOffset, res.data.byteLength).slice();
+      }
     }
   }
 
   async close(): Promise<void> {
+    this.closed = true;
     try {
+      await this.device.releaseInterface?.(this.iface).catch(() => {});
       await this.device.close();
     } catch {
       // Ignore close failures
@@ -311,7 +376,7 @@ class WebUSBByteTransport implements ByteTransport {
  */
 export class CleanRoomOperator {
   private readonly transport: ByteTransport;
-  private readonly reader: BufferedReader;
+  private readonly stream: ByteStream;
   private requestId = 0;
   private stale = true;
   private chain: Promise<unknown> = Promise.resolve();
@@ -319,7 +384,7 @@ export class CleanRoomOperator {
 
   constructor(transport: ByteTransport) {
     this.transport = transport;
-    this.reader = new BufferedReader(transport);
+    this.stream = new ByteStream(transport);
   }
 
   static async requestUsbDevice(): Promise<CleanRoomOperator> {
@@ -350,35 +415,49 @@ export class CleanRoomOperator {
     return new CleanRoomOperator(new WebSerialByteTransport(port));
   }
 
+  async abort(): Promise<void> {
+    const pkt = new Uint8Array(CMD_SIZE);
+    for (let i = 0; i < ABORT_SIG.length; i++) {
+      pkt[i] = ABORT_SIG[i];
+      pkt[8 + i] = ABORT_SIG[i] ^ 0xff;
+    }
+    await this.transport.write(pkt);
+  }
+
   private enqueue<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.chain.then(fn, fn);
     this.chain = run.catch(() => {});
     return run;
   }
 
-  private async transact(opts: {
-    op: number;
-    saveChip?: number;
-    romSize?: number;
-    saveSize?: number;
-    data?: ArrayLike<number> | null;
-    raw?: Uint8Array;
-    expect?: number;
-    upload?: Uint8Array;
-    doneTimeoutMs?: number;
-    onProgress?: ProgressCallback;
-  }): Promise<{ data: Uint8Array; got: number }> {
-    const reqId = (this.requestId = (this.requestId + 1) & 0xff);
-    if (this.stale) {
-      await this.reader.drain(200);
-      this.stale = false;
+  private async transact(
+    opts: {
+      op: number;
+      saveChip?: number;
+      romSize?: number;
+      saveSize?: number;
+      data?: ArrayLike<number> | null;
+      raw?: Uint8Array;
+      expect?: number;
+      upload?: Uint8Array;
+      doneTimeoutMs?: number;
+      onProgress?: ProgressCallback;
+    },
+    retried = false
+  ): Promise<{ data: Uint8Array; got: number }> {
+    if (this.closed) {
+      throw new ProtocolError('Connection closed', { code: 'io', op: opts.op });
     }
+    // Never 0: older firmware answers with request id 0
+    const reqId = (this.requestId = (this.requestId % 255) + 1);
+    await this.stream.drain(this.stale ? STALE_QUIET_MS : 0);
+    this.stale = false;
 
     const cmd = opts.raw
       ? (() => {
           const p = new Uint8Array(CMD_SIZE);
+          p.set(opts.raw.subarray(0, 60));
           p[0] = opts.op;
-          p.set(opts.raw.subarray(0, 0x3b - 1), 1);
           p[0x3b] = reqId;
           return sealCommand(p);
         })()
@@ -393,78 +472,115 @@ export class CleanRoomOperator {
     await this.transport.write(cmd);
 
     // Wait for READY packet
-    const ready = await this.reader.readExact(PKT_SIZE, 3000);
-    if (ready[0] === 0x55 && ready[1] === 0xaa) {
-      const status = (ready[2] as Status) ?? Status.CART_ERROR;
-      throw new ProtocolError(`${opName(opts.op)}: ${statusText(status)}`, { status, op: opts.op });
-    }
+    const ready = await this.stream.readExact(PKT_SIZE, 3000);
     if (!isReplyHeader(ready, REPLY_READY, opts.op)) {
+      await this.abort().catch(() => {});
+      await this.stream.drain(STALE_QUIET_MS);
+      if (!retried && READ_ONLY_OPS.has(opts.op)) {
+        return this.transact(opts, true);
+      }
       this.stale = true;
-      throw new ProtocolError(`${opName(opts.op)}: unexpected reply header`, {
-        code: 'protocol',
-        op: opts.op,
-      });
+      throw new ProtocolError(
+        `${opName(opts.op)}: unexpected reply header [${hexPreview(ready)}]`,
+        {
+          code: 'protocol',
+          op: opts.op,
+        }
+      );
     }
-    if (ready[5] !== Status.OK) {
-      throw new ProtocolError(`${opName(opts.op)}: ${statusText(ready[5])}`, {
-        status: ready[5] as Status,
-        op: opts.op,
-      });
-    }
+
+    let done: Uint8Array | null = null;
 
     // Upload payload if requested (e.g., SAVE_WRITE, RTC_WRITE)
     if (opts.upload) {
-      const total = opts.upload.byteLength;
-      let sent = 0;
-      while (sent < total) {
-        const end = Math.min(sent + PKT_SIZE, total);
-        const chunk = new Uint8Array(PKT_SIZE);
-        chunk.set(opts.upload.subarray(sent, end));
-        await this.transport.write(chunk);
-        sent = end;
-        opts.onProgress?.(sent, total);
-
-        if (sent < total && sent % (PKT_SIZE * 16) === 0) {
-          const ack = await this.reader.readExact(PKT_SIZE, 10000);
-          if (!isReplyHeader(ack, REPLY_PROCEED, opts.op)) {
-            this.stale = true;
-            throw new ProtocolError(`${opName(opts.op)}: expected PROCEED ack`, {
-              code: 'protocol',
-              op: opts.op,
-            });
+      const ack = await this.stream.readExact(PKT_SIZE, DEFAULT_TIMEOUT_MS);
+      if (isReplyHeader(ack, REPLY_DONE, opts.op)) {
+        done = ack;
+      } else if (!isReplyHeader(ack, REPLY_PROCEED, opts.op)) {
+        this.stale = true;
+        throw new ProtocolError(
+          `${opName(opts.op)}: expected PROCEED ack, got [${hexPreview(ack)}]`,
+          {
+            code: 'protocol',
+            op: opts.op,
           }
+        );
+      } else {
+        const chunk = new Uint8Array(CMD_SIZE);
+        const total = opts.upload.byteLength;
+        for (let sent = 0; sent < total; sent += CMD_SIZE) {
+          chunk.fill(0xff);
+          chunk.set(opts.upload.subarray(sent, sent + CMD_SIZE));
+          await this.transport.write(chunk.slice());
+          opts.onProgress?.(Math.min(sent + CMD_SIZE, total), total);
         }
       }
     }
 
-    // Read response packets until DONE
-    const out = opts.expect ? new Uint8Array(opts.expect) : new Uint8Array(0);
+    // Read response packets until expect bytes collected or DONE arrives
+    const expect = opts.expect ?? 0;
+    const out = expect ? new Uint8Array(expect) : new Uint8Array(0);
     let got = 0;
-    const timeoutMs = opts.doneTimeoutMs ?? DEFAULT_TIMEOUT_MS;
-    while (true) {
-      const pkt = await this.reader.readExact(PKT_SIZE, timeoutMs);
+    const dataWait = opts.doneTimeoutMs && expect <= PKT_SIZE ? opts.doneTimeoutMs : DEFAULT_TIMEOUT_MS;
+    while (!done && got < expect) {
+      const pkt = await this.stream.readExact(PKT_SIZE, dataWait);
       if (isDonePacket(pkt, opts.op)) {
-        if (pkt[5] !== Status.OK) {
-          throw new ProtocolError(`${opName(opts.op)}: ${statusText(pkt[5])}`, {
-            status: pkt[5] as Status,
-            op: opts.op,
-          });
-        }
-        return { data: out, got };
+        done = pkt;
+        break;
       }
-      if (isUnstablePacket(pkt)) {
-        throw new ProtocolError(`${opName(opts.op)}: cartridge connection unstable`, {
-          status: Status.CART_UNSTABLE,
+      if (isUnstablePacket(pkt)) continue;
+      const copy = Math.min(PKT_SIZE, expect - got);
+      out.set(pkt.subarray(0, copy), got);
+      got += copy;
+      opts.onProgress?.(got, expect);
+    }
+
+    // Wait for trailing DONE packet (error packets are 64 bytes)
+    let deviceError = 0;
+    if (!done) {
+      const doneWait = opts.doneTimeoutMs ?? DEFAULT_TIMEOUT_MS;
+      for (;;) {
+        const head = await this.stream.readExact(CMD_SIZE, doneWait);
+        if (head[0] === ERROR_SIG[0] && head[1] === ERROR_SIG[1]) {
+          deviceError = head[2];
+          continue;
+        }
+        const rest = await this.stream.readExact(PKT_SIZE - CMD_SIZE, DEFAULT_TIMEOUT_MS);
+        const pkt = new Uint8Array(PKT_SIZE);
+        pkt.set(head);
+        pkt.set(rest, CMD_SIZE);
+        if (isReplyHeader(pkt, REPLY_DONE, opts.op)) {
+          done = pkt;
+          break;
+        }
+      }
+    }
+
+    const reported = done[5];
+    let status = reported;
+    if (done[6] !== reqId) {
+      if (reported === 0 && done[6] === 0) status = Status.UNKNOWN_COMMAND;
+      else if (reported !== Status.UNKNOWN_COMMAND) {
+        this.stale = true;
+        throw new ProtocolError(`${opName(opts.op)}: request id mismatch (got ${done[6]}, expected ${reqId})`, {
+          code: 'protocol',
           op: opts.op,
         });
       }
-      if (opts.expect && got < opts.expect) {
-        const copy = Math.min(PKT_SIZE, opts.expect - got);
-        out.set(pkt.subarray(0, copy), got);
-        got += copy;
-        opts.onProgress?.(got, opts.expect);
-      }
     }
+    if (status !== Status.OK) {
+      throw new ProtocolError(`${opName(opts.op)}: ${statusText(status)}`, {
+        status: status as Status,
+        op: opts.op,
+      });
+    }
+    if (deviceError) {
+      throw new ProtocolError(`${opName(opts.op)}: device error 0x${deviceError.toString(16).padStart(2, '0')}`, {
+        code: 'device',
+        op: opts.op,
+      });
+    }
+    return { data: out, got };
   }
 
   private run<T extends { op: number }>(opts: T & Parameters<CleanRoomOperator['transact']>[0]) {

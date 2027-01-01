@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { CleanRoomOperator } from '../cleanRoomOperator.ts';
+import type { ByteTransport } from '../cleanRoomOperator.ts';
+import { CMD_SIZE, Op, PKT_SIZE, Status } from '../protocol.ts';
+
+function makeReply(kind: number, op: number, status = Status.OK, reqId = 1): Uint8Array {
+  const pkt = new Uint8Array(PKT_SIZE);
+  pkt[0] = 0xc0;
+  pkt[1] = 0xde;
+  pkt[2] = kind;
+  pkt[3] = op;
+  pkt[4] = ~op & 0xff;
+  pkt[5] = status;
+  pkt[6] = reqId;
+  return pkt;
+}
+
+class FakeByteTransport implements ByteTransport {
+  sent: Uint8Array[] = [];
+  private inbox: Uint8Array[] = [];
+  private waiters: Array<(chunk: Uint8Array | null) => void> = [];
+  private closed = false;
+  onWrite?: (data: Uint8Array) => void;
+
+  push(chunk: Uint8Array): void {
+    const w = this.waiters.shift();
+    if (w) w(chunk);
+    else this.inbox.push(chunk);
+  }
+
+  async write(data: Uint8Array): Promise<void> {
+    const copy = data.slice();
+    this.sent.push(copy);
+    this.onWrite?.(copy);
+  }
+
+  async read(): Promise<Uint8Array | null> {
+    if (this.inbox.length > 0) return this.inbox.shift()!;
+    if (this.closed) return null;
+    return new Promise((resolve) => this.waiters.push(resolve));
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    while (this.waiters.length) this.waiters.shift()!(null);
+  }
+}
+
+test('CleanRoomOperator ping() does not lose READY reply after initial drain()', async () => {
+  const t = new FakeByteTransport();
+  t.onWrite = (cmd) => {
+    const op = cmd[0];
+    const reqId = cmd[0x3b];
+    if (op === Op.PING) {
+      const challenge = cmd[0x0a];
+      const data = new Uint8Array(PKT_SIZE);
+      data[0] = ~challenge & 0xff;
+      // Deliver in split chunks to simulate CDC ACM packet boundaries
+      const ready = makeReply(0x00, Op.PING, Status.OK, reqId);
+      const done = makeReply(0x01, Op.PING, Status.OK, reqId);
+      setTimeout(() => {
+        t.push(ready.subarray(0, 64));
+        t.push(ready.subarray(64));
+        t.push(data);
+        t.push(done);
+      }, 5);
+    }
+  };
+
+  const op = new CleanRoomOperator(t);
+  await op.ping(0x5a);
+  assert.equal(t.sent.length, 1);
+  assert.equal(t.sent[0].byteLength, CMD_SIZE);
+  await op.close();
+});
+
+test('CleanRoomOperator writeSave() waits for PROCEED and uploads 64-byte chunks padded with 0xFF', async () => {
+  const t = new FakeByteTransport();
+  const payload = new Uint8Array(100);
+  payload.fill(0x42);
+
+  let uploadBytes: number[] = [];
+  let awaitingUpload = false;
+  let activeReqId = 0;
+
+  t.onWrite = (pkt) => {
+    if (!awaitingUpload) {
+      assert.equal(pkt[0], Op.SAVE_WRITE);
+      activeReqId = pkt[0x3b];
+      awaitingUpload = true;
+      setTimeout(() => {
+        t.push(makeReply(0x00, Op.SAVE_WRITE, Status.OK, activeReqId)); // READY
+        t.push(makeReply(0x02, Op.SAVE_WRITE, Status.OK, activeReqId)); // PROCEED
+      }, 5);
+    } else {
+      assert.equal(pkt.byteLength, CMD_SIZE);
+      uploadBytes.push(...pkt);
+      if (uploadBytes.length >= 128) {
+        awaitingUpload = false;
+        setTimeout(() => {
+          t.push(makeReply(0x01, Op.SAVE_WRITE, Status.OK, activeReqId)); // DONE
+        }, 5);
+      }
+    }
+  };
+
+  const op = new CleanRoomOperator(t);
+  await op.writeSave(
+    {
+      raw: new Uint8Array(PKT_SIZE),
+      platform: 0x20,
+      typeByte: 0x20,
+      flashcart: false,
+      counterfeit: false,
+      headerValid: true,
+      checksumValid: true,
+      romSize: 1024 * 1024,
+      saveSize: 100,
+      saveChipType: 0x01,
+      saveChip: 0x01,
+      revision: 0,
+      region: 0,
+      headerBytes: new Uint8Array(7),
+    },
+    payload
+  );
+
+  assert.equal(uploadBytes.length, 128);
+  assert.ok(uploadBytes.slice(0, 100).every((b) => b === 0x42));
+  assert.ok(uploadBytes.slice(100, 128).every((b) => b === 0xff));
+  await op.close();
+});

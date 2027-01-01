@@ -202,15 +202,25 @@ export class OpenOperatorClient {
   static async connectWebUSB(onLog?: (entry: LogEntry) => void): Promise<OpenOperatorClient> {
     const op = await CleanRoomOperator.requestUsbDevice();
     const client = new OpenOperatorClient(op, { transportLabel: 'WebUSB', onLog });
-    await client.initialize();
-    return client;
+    try {
+      await client.initialize();
+      return client;
+    } catch (err) {
+      await op.close().catch(() => {});
+      throw err;
+    }
   }
 
   static async connectWebSerial(onLog?: (entry: LogEntry) => void): Promise<OpenOperatorClient> {
     const op = await CleanRoomOperator.requestPort();
     const client = new OpenOperatorClient(op, { transportLabel: 'Web Serial', onLog });
-    await client.initialize();
-    return client;
+    try {
+      await client.initialize();
+      return client;
+    } catch (err) {
+      await op.close().catch(() => {});
+      throw err;
+    }
   }
 
   /** Attach an already-opened Operator (e.g., from `@epilogue/opsdk/node`'s `openNodeSerial` or MockOperator). */
@@ -878,13 +888,18 @@ export class OpenOperatorClient {
 
   private wrapError(err: unknown, context: string): OpenOperatorError {
     if (err instanceof ProtocolError) {
-      const hint = err.status !== null ? statusText(err.status) : err.code ?? 'device error';
+      const hint =
+        err.message && err.message.trim().length > 0
+          ? err.message
+          : err.status !== null
+            ? statusText(err.status)
+            : err.code ?? 'device error';
       const lost = err.lost ? ' (USB connection lost)' : '';
       const sessionHint = isStatus(err, Status.NO_SESSION)
         ? ' The session may have timed out after being idle.'
         : '';
       return new OpenOperatorError(
-        `${context}: ${hint}${lost}.${sessionHint}`,
+        `${context}: ${hint}${lost}${sessionHint}`,
         err.code ?? 'PROTOCOL_ERROR',
         !err.lost,
         err
