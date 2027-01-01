@@ -10,10 +10,10 @@ Welcome to **OpenOperator**, an offline-first companion app for the **Epilogue G
 - **Desktop app (macOS / Windows / Linux):** Connects automatically on launch over native USB serial (close **Epilogue Playback** first — only one app can hold the USB port at a time).
 - **Web app:** Open **[https://analogbits.github.io/OpenOperator/](https://analogbits.github.io/OpenOperator/)** in **Chrome, Edge, Brave, or Arc** and click **Connect WebUSB** or **Connect Web Serial** in the top bar.
 
-### B. Play Local ROMs (No Cartridge Needed)
-1. Go to **`Play In App (mGBA)`**.
-2. Click **`Open ROM`** and select any `.gb`, `.gbc`, or `.gba` file from your computer.
-3. Play with LCD filters, save states (`S1`/`S2`/`S3`), rewind, fast-forward (`1×–8×`), and USB/Bluetooth controllers.
+### B. Play Local Folders or ROMs (No Cartridge Needed)
+1. Click **`Choose Local Folder`** in the top bar to open a game folder (such as `POKEMON_SLV [AAXE]`) or your `OpenOperator` vault folder — OpenOperator automatically loads the ROM together with its matching `.local.sav` / `.sav` and `.local.rtc`, and writes saves back to that folder via **`Save to Folder`** (or automatically on stop).
+2. Or go to **`Play In App (mGBA)` → `Open ROM`** and select any `.gb`, `.gbc`, or `.gba` file (plus an optional `.sav` file together).
+3. Play with LCD filters, save states (`S1`/`S2`/`S3`), **`Sync Time`**, rewind, fast-forward (`1×–8×`), and USB/Bluetooth controllers.
 
 ### C. Demo / Simulate Mode (No Hardware Needed)
 - In the top Connection Bar, pick a preset next to **`Simulate`** and click it to explore every tab offline (Inspector, Save Manager, Peripherals, Diagnostics, Pocket Camera).
@@ -43,12 +43,19 @@ Welcome to **OpenOperator**, an offline-first companion app for the **Epilogue G
 - **Verify Save After Writing Process** *(default: On)* — Reads back and byte/CRC-verifies SRAM immediately after every write.
 - **RTC data in save file** *(default: Off)* — Keeps `.sav` files strictly standard size (`32,768` B for GB/GBC) for 100% compatibility with real hardware, Analogue Pocket, and emulators. Desktop mode stores a separate 48-byte `.local.rtc` sidecar for RetroArch/iCloud sync.
 - **RTC Battery State Emulation** *(default: On)* — Mirrors a physical cart's dry/healthy battery state in mGBA. Turn off to allow time-based events on dry-battery carts.
+- **Auto-Sync Game Clock on Launch** *(default: Off)* — Automatically aligns the emulated 48-byte RTC clock and Pokémon Gold / Silver / Crystal (EN) Pokégear clock to your computer or phone's current weekday and time every time a game boots.
 - **Dead-Battery Mode** *(default: Off)* — Leave **Off** for carts with a healthy battery so OpenOperator always boots from the live cartridge save and RTC. Turn **On** only if a cart's battery is dead and can't retain saves.
 
 ---
 
 ## 4. Real-Time Clock (RTC) & Pokémon Gold / Silver / Crystal
 
+### A. While Playing in Browser, Mobile, or Desktop (`Sync Time`)
+- Save inside the game (`START → SAVE`), then click **`Sync Time`** in the mGBA Player toolbar (or mobile Handheld bar).
+- OpenOperator aligns both the 48-byte emulated MBC3 RTC and Pokémon Gold / Silver / Crystal (EN) Pokégear offset (`0x2044..0x2047` + 16-bit checksum) to your computer or phone's exact weekday, hour, minute, and second, writes the updated `.sav` + `.local.rtc` back to your opened folder (if active), and reloads cleanly to `CONTINUE`.
+- Want every session to start synced automatically? Enable **`Play In App → Settings → Saves & Safety → Auto-Sync Game Clock on Launch`**.
+
+### B. Direct Physical Cartridge RTC Sync (`Peripherals`)
 1. Open **Peripherals → Real-Time Clock (RTC)** and click **`1. Read RTC`**.
 2. On a **flashcart with a real MBC3 RTC** (like **BennVenn MBC3000**), tick **`Allow RTC sync on flashcart`**. *(Unknown reproductions/bootlegs remain blocked.)*
 3. Click **`Sync Hardware RTC to System Time`**.

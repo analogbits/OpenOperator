@@ -120,11 +120,12 @@ export function HelpPanel() {
             </div>
             <div className="setting-row">
               <div className="setting-meta">
-                <span className="setting-label">2. Local ROMs (No Cart Needed)</span>
+                <span className="setting-label">2. Local Folder or ROMs (No Cart Needed)</span>
                 <span className="setting-desc">
-                  Open <strong>Play In App (mGBA) → Open ROM</strong> and pick any{' '}
-                  <code className="mono">.gb</code>, <code className="mono">.gbc</code>, or{' '}
-                  <code className="mono">.gba</code> file from your computer.
+                  Click <strong>Choose Local Folder</strong> in the top bar to load a game folder (or
+                  vault) together with its <code className="mono">.sav</code> /{' '}
+                  <code className="mono">.local.rtc</code> and save back in place, or use{' '}
+                  <strong>Play In App (mGBA) → Open ROM</strong>.
                 </span>
               </div>
             </div>
@@ -264,85 +265,6 @@ export function HelpPanel() {
         </div>
       </section>
 
-      <section className="card">
-        <div className="card-header">
-          <div className="row">
-            <h2 className="card-title">
-              <AlertTriangle size={16} style={{ color: 'var(--warn, #fbbf24)' }} />
-              Platform Support, Known Limitations &amp; Current Gaps
-            </h2>
-          </div>
-        </div>
-        <div className="setting-group">
-          <div className="setting-row">
-            <div className="setting-meta">
-              <span className="setting-label">1. iOS / iPadOS Browser Sandbox (No Direct USB-C Cart Access)</span>
-              <span className="setting-desc">
-                No browser on iPhone or iPad (including Chrome, Edge, Brave, or Firefox) can read or
-                write a plugged-in GB Operator directly due to Apple&apos;s OS-wide WebKit mandate.
-                Direct mobile-to-cartridge USB-C requires either <strong>Android (Chrome / Edge / Brave via WebUSB)</strong>{' '}
-                or syncing your exported <code className="mono">.sav</code> via iCloud Drive / Files
-                to a Mac or PC.
-              </span>
-            </div>
-          </div>
-          <div className="setting-row">
-            <div className="setting-meta">
-              <span className="setting-label">2. Desktop Safari &amp; Firefox (Local Play Only, No WebUSB / Web Serial)</span>
-              <span className="setting-desc">
-                Safari and Firefox on macOS/Windows/Linux do not implement WebUSB or Web Serial. Use{' '}
-                <strong>Chrome, Edge, Brave, or Arc</strong> in the browser, or run the standalone{' '}
-                <strong>OpenOperator Desktop App</strong>.
-              </span>
-            </div>
-          </div>
-          <div className="setting-row">
-            <div className="setting-meta">
-              <span className="setting-label">3. Single-App Exclusive USB Access</span>
-              <span className="setting-desc">
-                Only one app or browser tab can claim the GB Operator at a time. Close{' '}
-                <strong>Epilogue Playback</strong>, <strong>OpenOperator Desktop</strong>, or other
-                open tabs before connecting.
-              </span>
-            </div>
-          </div>
-          <div className="setting-row">
-            <div className="setting-meta">
-              <span className="setting-label">4. Flashcart ROM Flashing (ROM Writing Not in Protocol v1)</span>
-              <span className="setting-desc">
-                The Operator SDK protocol v1 supports reading ROMs, reading/writing cartridge saves (
-                <code className="mono">.sav</code>), RTC, Pocket Camera, Rumble, and Sensors, but
-                intentionally omits raw flashcart <code className="mono">ROM_WRITE</code>. To flash a
-                new game ROM onto a rewritable flashcart, use <strong>Epilogue Playback</strong> or{' '}
-                <strong>FlashGBX</strong> (see the <strong>Flasher</strong> tab).
-              </span>
-            </div>
-          </div>
-          <div className="setting-row">
-            <div className="setting-meta">
-              <span className="setting-label">5. Reproduction RTC Writes &amp; Regional Gen 2 Clock Patching</span>
-              <span className="setting-desc">
-                Hardware <code className="mono">RTC_WRITE</code> is blocked on counterfeit/bootleg
-                carts (supported on OEM MBC3 carts and opt-in real-RTC flashcarts like BennVenn
-                MBC3000). Automatic zero-passcode Pokégear clock patching supports{' '}
-                <strong>English</strong> Pokémon Gold, Silver, and Crystal; non-English regional
-                save layouts (JP/KOR) are safely skipped so SRAM is never corrupted.
-              </span>
-            </div>
-          </div>
-          <div className="setting-row">
-            <div className="setting-meta">
-              <span className="setting-label">6. Automated Background Folder Sync (Desktop Only)</span>
-              <span className="setting-desc">
-                One-click <strong>Sync to/from iCloud</strong> and <strong>Sync to/from Pocket SD</strong>{' '}
-                require native filesystem access in the <strong>Desktop App</strong>. Web and mobile
-                sessions use <strong>Share .sav / Export .sav / Load .sav</strong> instead.
-              </span>
-            </div>
-          </div>
-        </div>
-      </section>
-
       <div className="grid-2">
         <section className="card">
           <div className="card-header">
@@ -352,6 +274,19 @@ export function HelpPanel() {
             </h2>
           </div>
           <div className="setting-group">
+            <div className="setting-row">
+              <div className="setting-meta">
+                <span className="setting-label">1-Click In-Player Sync Time (Browser, Mobile &amp; Desktop)</span>
+                <span className="setting-desc">
+                  While playing in <strong>Play In App (mGBA)</strong>, save inside the game (
+                  <code className="mono">START → SAVE</code>) and tap <strong>Sync Time</strong> in
+                  the player dock (or handheld bar) to match the emulated RTC and Pokémon
+                  Gold/Silver/Crystal Pokégear clock to your computer or phone&apos;s exact weekday
+                  and time. Enable <strong>Settings → Saves &amp; Safety → Auto-Sync Game Clock on Launch</strong>{' '}
+                  to sync automatically on every boot.
+                </span>
+              </div>
+            </div>
             <div className="setting-row">
               <div className="setting-meta">
                 <span className="setting-label">Sync Hardware RTC to System Time</span>

@@ -144,3 +144,127 @@ export function patchGen2StartClock(
 
   return { bytes: out, startDay, startHour, startMinute, startSecond };
 }
+
+const STANDARD_SAVE_SIZES = [512, 8192, 32768, 65536, 98304, 131072] as const;
+
+function stripSaveRtcTrailer(raw: Uint8Array): Uint8Array {
+  for (const std of STANDARD_SAVE_SIZES) {
+    const extra = raw.byteLength - std;
+    if (extra === 48 || extra === 44 || extra === 16) {
+      return raw.subarray(0, std);
+    }
+  }
+  return raw;
+}
+
+export function buildMgbaRtc48FromDate(targetDate: Date): {
+  rtc48Bytes: Uint8Array;
+  dayOfYear: number;
+  hour: number;
+  minute: number;
+  second: number;
+} {
+  const startOfYear = new Date(targetDate.getFullYear(), 0, 1);
+  const dayOfYear = Math.min(
+    511,
+    Math.max(0, Math.floor((targetDate.getTime() - startOfYear.getTime()) / 86_400_000))
+  );
+  const second = targetDate.getSeconds();
+  const minute = targetDate.getMinutes();
+  const hour = targetDate.getHours();
+  const dl = dayOfYear & 0xff;
+  const dh = (dayOfYear >> 8) & 0x01;
+
+  const rtc48Bytes = new Uint8Array(48);
+  const dv = new DataView(rtc48Bytes.buffer);
+  // Live registers (0x00..0x13) + latched mirror (0x14..0x27)
+  dv.setUint32(0, second, true);
+  dv.setUint32(4, minute, true);
+  dv.setUint32(8, hour, true);
+  dv.setUint32(12, dl, true);
+  dv.setUint32(16, dh, true);
+  dv.setUint32(20, second, true);
+  dv.setUint32(24, minute, true);
+  dv.setUint32(28, hour, true);
+  dv.setUint32(32, dl, true);
+  dv.setUint32(36, dh, true);
+  // Unix timestamp (uint64 LE at 0x28..0x2F)
+  const unixS = Math.floor(targetDate.getTime() / 1000);
+  dv.setUint32(40, unixS >>> 0, true);
+  dv.setUint32(44, Math.floor(unixS / 0x100000000), true);
+
+  return { rtc48Bytes, dayOfYear, hour, minute, second };
+}
+
+function detectPreferredGen2Variant(rom: Uint8Array | null): Gen2Variant[] {
+  if (rom && rom.byteLength >= 0x144) {
+    const title = String.fromCharCode(...rom.subarray(0x134, 0x143));
+    const code = String.fromCharCode(...rom.subarray(0x13f, 0x143));
+    if (/^BYT[EP]$/i.test(code) || /CRYSTAL/i.test(title)) {
+      return ['crystal', 'gs'];
+    }
+  }
+  return ['gs', 'crystal'];
+}
+
+/**
+ * Aligns both the 48-byte mGBA MBC3 RTC clock AND (when the save is a valid English
+ * Pokémon Gold, Silver, or Crystal save) the in-save Pokégear clock offset (`0x2044..0x2047`)
+ * to `targetDate` (computer / phone local clock).
+ */
+export function syncSaveAndRtcToDeviceClock(
+  rom: Uint8Array | null,
+  rawSave: Uint8Array | null,
+  targetDate: Date = new Date()
+): {
+  saveBytes: Uint8Array | null;
+  rtc48Bytes: Uint8Array;
+  combinedMgbaSaveBytes: Uint8Array | null;
+  patchedGen2Variant: Gen2Variant | null;
+} {
+  const { rtc48Bytes, dayOfYear, hour, minute, second } = buildMgbaRtc48FromDate(targetDate);
+  if (!rawSave || rawSave.byteLength === 0) {
+    return {
+      saveBytes: null,
+      rtc48Bytes,
+      combinedMgbaSaveBytes: null,
+      patchedGen2Variant: null,
+    };
+  }
+
+  let pureSave: Uint8Array = stripSaveRtcTrailer(rawSave).slice();
+  let patchedGen2Variant: Gen2Variant | null = null;
+
+  if (pureSave.byteLength === 32768) {
+    const order = detectPreferredGen2Variant(rom);
+    for (const variant of order) {
+      const patched = patchGen2StartClock(
+        pureSave,
+        { day: dayOfYear, hour, minute, second },
+        targetDate,
+        variant
+      );
+      if (patched) {
+        pureSave = patched.bytes;
+        patchedGen2Variant = variant;
+        break;
+      }
+    }
+  }
+
+  let combinedMgbaSaveBytes: Uint8Array;
+  if (pureSave.byteLength === 32768) {
+    combinedMgbaSaveBytes = new Uint8Array(32768 + 48);
+    combinedMgbaSaveBytes.set(pureSave, 0);
+    combinedMgbaSaveBytes.set(rtc48Bytes, 32768);
+  } else {
+    combinedMgbaSaveBytes = pureSave.slice();
+  }
+
+  return {
+    saveBytes: pureSave,
+    rtc48Bytes,
+    combinedMgbaSaveBytes,
+    patchedGen2Variant,
+  };
+}

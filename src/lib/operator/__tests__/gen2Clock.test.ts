@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseGen2ClockInfo, patchGen2StartClock } from '../gen2Clock.ts';
+import { parseGen2ClockInfo, patchGen2StartClock, syncSaveAndRtcToDeviceClock } from '../gen2Clock.ts';
 
 test('parseGen2ClockInfo extracts SILVER, ID 15247, Money 4599 and password 01168', () => {
   const sav = new Uint8Array(32768);
@@ -79,4 +79,36 @@ test('patchGen2StartClock supports Crystal (EN) checksum range 0x2009..0x2B82 at
   assert.equal(parseGen2ClockInfo(patched.bytes, 'crystal')?.checksumValid, true);
   // Must NOT pass GS checksum offset check
   assert.equal(parseGen2ClockInfo(patched.bytes, 'gs')?.checksumValid, false);
+});
+
+test('syncSaveAndRtcToDeviceClock builds 48B RTC footer and patches Gen 2 Pokégear to exact device clock', () => {
+  const rom = new Uint8Array(0x150);
+  const title = 'POKEMON_SLV';
+  for (let i = 0; i < title.length; i++) rom[0x134 + i] = title.charCodeAt(i);
+  const code = 'AAXE';
+  for (let i = 0; i < 4; i++) rom[0x13f + i] = code.charCodeAt(i);
+
+  // Build valid Silver save + old 48-byte RTC trailer attached
+  const savWithOldRtc = new Uint8Array(32768 + 48);
+  savWithOldRtc[0x2009] = 0x3b;
+  savWithOldRtc[0x200a] = 0x8f;
+  let sum = 0;
+  for (let i = 0x2009; i < 0x2d69; i++) sum = (sum + savWithOldRtc[i]) & 0xffff;
+  savWithOldRtc[0x2d69] = sum & 0xff;
+  savWithOldRtc[0x2d6a] = (sum >> 8) & 0xff;
+
+  const now = new Date(2027, 0, 1, 20, 35, 42); // Friday Jan 1 2027, 20:35:42
+  const res = syncSaveAndRtcToDeviceClock(rom, savWithOldRtc, now);
+
+  assert.equal(res.patchedGen2Variant, 'gs');
+  assert.ok(res.saveBytes && res.saveBytes.byteLength === 32768);
+  assert.equal(res.rtc48Bytes.byteLength, 48);
+  assert.ok(res.combinedMgbaSaveBytes && res.combinedMgbaSaveBytes.byteLength === 32768 + 48);
+  assert.equal(parseGen2ClockInfo(res.saveBytes!, 'gs')?.checksumValid, true);
+
+  // Verify 48B RTC footer live registers match 20:35:42
+  const dv = new DataView(res.rtc48Bytes.buffer);
+  assert.equal(dv.getUint32(0, true), 42);
+  assert.equal(dv.getUint32(4, true), 35);
+  assert.equal(dv.getUint32(8, true), 20);
 });

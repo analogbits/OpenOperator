@@ -19,6 +19,8 @@ export interface AppSettings {
   verifySaveWrite: boolean;
   /** Mirror the physical cartridge's dry/healthy RTC battery state inside the embedded emulator (default: true). */
   emulateRtcBatteryState: boolean;
+  /** Automatically sync emulated RTC (and Gen 2 Pokégear clock) to computer/phone time on game launch (default: false). */
+  autoSyncClockOnLaunch: boolean;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -32,6 +34,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   verifySaveRead: true,
   verifySaveWrite: true,
   emulateRtcBatteryState: true,
+  autoSyncClockOnLaunch: false,
 };
 
 const STORAGE_KEY = 'openoperator.settings.v1';
@@ -86,6 +89,10 @@ export function loadAppSettings(): AppSettings {
         typeof parsed.emulateRtcBatteryState === 'boolean'
           ? parsed.emulateRtcBatteryState
           : DEFAULT_APP_SETTINGS.emulateRtcBatteryState,
+      autoSyncClockOnLaunch:
+        typeof parsed.autoSyncClockOnLaunch === 'boolean'
+          ? parsed.autoSyncClockOnLaunch
+          : DEFAULT_APP_SETTINGS.autoSyncClockOnLaunch,
     };
   } catch {
     return DEFAULT_APP_SETTINGS;

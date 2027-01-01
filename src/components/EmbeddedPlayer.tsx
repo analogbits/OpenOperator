@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Clock,
   Download,
   FastForward,
   FolderInput,
@@ -27,6 +28,7 @@ import {
 import mGBA from '@thenick775/mgba-wasm';
 import type { mGBAEmulator } from '@thenick775/mgba-wasm';
 import { formatBytes, triggerBrowserDownload } from '../lib/operator';
+import { syncSaveAndRtcToDeviceClock } from '../lib/operator/gen2Clock';
 import type { LocalFolderGame } from '../lib/operator/localFolderGames';
 import type { AppSettings } from '../lib/settings';
 
@@ -311,6 +313,8 @@ export function EmbeddedPlayer({
   const lastBootedRef = useRef<Uint8Array | null>(null);
   const activeRomBytesRef = useRef<Uint8Array | null>(null);
   const activeRomNameRef = useRef<string | null>(null);
+  const activeSaveBytesRef = useRef<Uint8Array | null>(null);
+  const activeSaveNameRef = useRef<string | null>(null);
   const mgbaLogRef = useRef<string[]>([]);
   const dpadZoneRef = useRef<HTMLDivElement>(null);
   const abZoneRef = useRef<HTMLDivElement>(null);
@@ -397,7 +401,17 @@ export function EmbeddedPlayer({
   }, []);
 
   const bootGame = useCallback(
-    async (rom: Uint8Array, romName: string, sav?: Uint8Array | null, savName?: string | null) => {
+    async (
+      rom: Uint8Array,
+      romName: string,
+      sav?: Uint8Array | null,
+      savName?: string | null,
+      bootOpts?: {
+        rtcOverride?: Uint8Array | null;
+        bypassAutoSaveState?: boolean;
+        skipAutoClockSync?: boolean;
+      }
+    ) => {
       setErrorMsg(null);
       setStatus('loading');
       try {
@@ -422,35 +436,49 @@ export function EmbeddedPlayer({
         const romPath = `${paths.gamePath}/${safeRomName}`;
         emu.FS.writeFile(romPath, rom);
 
+        const mirrorDry = settings.emulateRtcBatteryState && rtcBatteryDry;
+        let workingSav = sav ?? null;
+        let effectiveRtcRaw = bootOpts?.rtcOverride !== undefined ? bootOpts.rtcOverride : cartRtcRaw;
+        let autoClockSynced = false;
+
+        if (settings.autoSyncClockOnLaunch && !bootOpts?.skipAutoClockSync && !mirrorDry) {
+          const synced = syncSaveAndRtcToDeviceClock(rom, workingSav, new Date());
+          if (synced.saveBytes) workingSav = synced.saveBytes;
+          effectiveRtcRaw = synced.rtc48Bytes;
+          autoClockSynced = true;
+        }
+
         let saveOverride: string | undefined;
-        if (sav && sav.byteLength > 0) {
+        if (workingSav && workingSav.byteLength > 0) {
           const derivedSaveName = sanitizeMgbaFileName(
             savName || safeRomName.replace(/\.(gb|gbc|gba)$/i, '') + '.sav',
             safeRomName.replace(/\.(gb|gbc|gba)$/i, '') + '.sav'
           );
           saveOverride = `${paths.savePath}/${derivedSaveName}`;
-          let payloadToLoad = sav;
+          let payloadToLoad = workingSav;
           const isGbLike = /\.(gb|gbc)$/i.test(safeRomName);
           // Respect "RTC data in save file" (default: false) and "RTC Battery State Emulation" (default: true).
           // When rtcDataInSaveFile is OFF, strip any trailing 16/44/48-byte RTC footer so the save stays strictly standard size.
-          if (isGbLike && !settings.rtcDataInSaveFile && sav.byteLength > 32768) {
-            const extra = sav.byteLength - 32768;
+          if (isGbLike && !settings.rtcDataInSaveFile && workingSav.byteLength > 32768) {
+            const extra = workingSav.byteLength - 32768;
             if (extra === 48 || extra === 44 || extra === 16) {
-              payloadToLoad = sav.subarray(0, 32768);
+              payloadToLoad = workingSav.subarray(0, 32768);
             }
           }
+          activeSaveBytesRef.current = payloadToLoad.slice();
+          activeSaveNameRef.current = derivedSaveName;
           // In-memory mGBA virtual FS RTC seeding:
           // Keep .sav files strictly 32,768 B on disk when `rtcDataInSaveFile` is OFF
           // (stripped on backup/sync in App.tsx), while seeding mGBA's runtime clock
           // from the live physical cartridge RTC (falling back to Mac clock only if unavailable).
-          const mirrorDry = settings.emulateRtcBatteryState && rtcBatteryDry;
           if (isGbLike && payloadToLoad.byteLength === 32768 && !mirrorDry) {
-            if (cartRtcRaw && cartRtcRaw.byteLength === 48) {
-              // Exact 48-byte mGBA/RetroArch `.local.rtc` sidecar from the opened local folder:
-              // preserve its saved Unix timestamp so mGBA advances elapsed real time accurately!
+            if (effectiveRtcRaw && effectiveRtcRaw.byteLength === 48) {
+              // Exact 48-byte mGBA/RetroArch `.local.rtc` sidecar (or synced device clock footer):
+              // preserve its Unix timestamp so mGBA advances elapsed real time accurately!
+              const pure32k = payloadToLoad.subarray(0, 32768);
               payloadToLoad = new Uint8Array(32768 + 48);
-              payloadToLoad.set(sav.subarray(0, 32768), 0);
-              payloadToLoad.set(cartRtcRaw, 32768);
+              payloadToLoad.set(pure32k, 0);
+              payloadToLoad.set(effectiveRtcRaw, 32768);
             } else {
               const rtcFooter = new Uint8Array(48);
               const dv = new DataView(rtcFooter.buffer);
@@ -460,12 +488,12 @@ export function EmbeddedPlayer({
               let dl: number;
               let dh: number;
               if (
-                cartRtcRaw &&
-                cartRtcRaw.byteLength >= 40 &&
-                cartRtcRaw[1] === 0 && cartRtcRaw[2] === 0 && cartRtcRaw[3] === 0 &&
-                cartRtcRaw[5] === 0 && cartRtcRaw[6] === 0 && cartRtcRaw[7] === 0
+                effectiveRtcRaw &&
+                effectiveRtcRaw.byteLength >= 40 &&
+                effectiveRtcRaw[1] === 0 && effectiveRtcRaw[2] === 0 && effectiveRtcRaw[3] === 0 &&
+                effectiveRtcRaw[5] === 0 && effectiveRtcRaw[6] === 0 && effectiveRtcRaw[7] === 0
               ) {
-                const srcDv = new DataView(cartRtcRaw.buffer, cartRtcRaw.byteOffset, cartRtcRaw.byteLength);
+                const srcDv = new DataView(effectiveRtcRaw.buffer, effectiveRtcRaw.byteOffset, effectiveRtcRaw.byteLength);
                 s = srcDv.getUint32(0, true) & 0x3f;
                 m = srcDv.getUint32(4, true) & 0x3f;
                 h = srcDv.getUint32(8, true) & 0x1f;
@@ -499,8 +527,9 @@ export function EmbeddedPlayer({
               const unixS = Math.floor(Date.now() / 1000);
               dv.setUint32(40, unixS >>> 0, true);
               dv.setUint32(44, Math.floor(unixS / 0x100000000), true);
+              const pure32k = payloadToLoad.subarray(0, 32768);
               payloadToLoad = new Uint8Array(32768 + 48);
-              payloadToLoad.set(sav.subarray(0, 32768), 0);
+              payloadToLoad.set(pure32k, 0);
               payloadToLoad.set(rtcFooter, 32768);
             }
           } else if (isGbLike && mirrorDry) {
@@ -508,9 +537,21 @@ export function EmbeddedPlayer({
           }
           emu.FS.writeFile(saveOverride, payloadToLoad);
           await emu.FSSync().catch(() => {});
+        } else {
+          activeSaveBytesRef.current = null;
+          activeSaveNameRef.current = savName ?? null;
+        }
+
+        const suppressAutoRestore = Boolean(bootOpts?.bypassAutoSaveState || autoClockSynced);
+        if (suppressAutoRestore) {
+          emu.setCoreSettings({ restoreAutoSaveStateOnLoad: false });
         }
 
         const ok = emu.loadGame(romPath, saveOverride);
+
+        if (suppressAutoRestore) {
+          emu.setCoreSettings({ restoreAutoSaveStateOnLoad: autoSaveStateRef.current });
+        }
         if (!ok) {
           const headerHint = diagnoseRomLoadFailure(rom, displayRomName);
           const mgbaTail = mgbaLogRef.current.slice(-6).join(' | ');
@@ -563,7 +604,15 @@ export function EmbeddedPlayer({
         onLog?.('error', 'Embedded mGBA failed to launch ROM', msg);
       }
     },
-    [ensureCore, onLog, rtcBatteryDry, cartRtcRaw, settings.emulateRtcBatteryState, settings.rtcDataInSaveFile]
+    [
+      ensureCore,
+      onLog,
+      rtcBatteryDry,
+      cartRtcRaw,
+      settings.autoSyncClockOnLaunch,
+      settings.emulateRtcBatteryState,
+      settings.rtcDataInSaveFile,
+    ]
   );
 
   useEffect(() => {
@@ -721,6 +770,8 @@ export function EmbeddedPlayer({
     lastBootedRef.current = null;
     activeRomBytesRef.current = null;
     activeRomNameRef.current = null;
+    activeSaveBytesRef.current = null;
+    activeSaveNameRef.current = null;
     lastAutoSavedHexRef.current = 0;
   };
 
@@ -816,6 +867,50 @@ export function EmbeddedPlayer({
       document.body.style.overscrollBehavior = prevOverscroll;
     };
   }, [handheldMode]);
+
+  const handleSyncGameClock = async () => {
+    const emu = emuRef.current;
+    const rom = activeRomBytesRef.current;
+    const romName = activeRomNameRef.current;
+    if (!emu || !rom || !romName) return;
+
+    const liveSave = (() => {
+      try {
+        const s = emu.getSave();
+        if (s && s.byteLength > 0) return s.slice();
+      } catch {
+        // ignore
+      }
+      return activeSaveBytesRef.current;
+    })();
+
+    const now = new Date();
+    const synced = syncSaveAndRtcToDeviceClock(rom, liveSave, now);
+    await bootGame(rom, romName, synced.saveBytes, activeSaveNameRef.current, {
+      rtcOverride: synced.rtc48Bytes,
+      bypassAutoSaveState: true,
+      skipAutoClockSync: true,
+    });
+
+    if (canSaveToFolder && onSaveToFolder && synced.combinedMgbaSaveBytes) {
+      onSaveToFolder(synced.combinedMgbaSaveBytes);
+    } else if (canSyncToCart && synced.saveBytes) {
+      onAutoBackupSave(synced.saveBytes);
+    }
+
+    const dayLabel = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][now.getDay()];
+    const timeLabel = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const notice = synced.patchedGen2Variant
+      ? `Pokégear & RTC → ${dayLabel} ${timeLabel}`
+      : `Game RTC → ${dayLabel} ${timeLabel}`;
+    flashNotice(notice);
+    onLog?.(
+      'success',
+      synced.patchedGen2Variant
+        ? `Synced ${romName} Pokégear & RTC to ${dayLabel} ${timeLabel}`
+        : `Synced ${romName} RTC clock to ${dayLabel} ${timeLabel}`
+    );
+  };
 
   const handleSaveBackToFolder = () => {
     const emu = emuRef.current;
@@ -1477,6 +1572,15 @@ export function EmbeddedPlayer({
             </button>
           </div>
           <div className="row" style={{ gap: '0.28rem', flexWrap: 'nowrap' }}>
+            <button
+              type="button"
+              onClick={() => void handleSyncGameClock()}
+              disabled={busy}
+              title="Save inside the game first, then tap to sync game RTC & Pokémon Gold/Silver/Crystal Pokégear to your phone/computer clock"
+            >
+              <Clock size={12} />
+              Sync Time
+            </button>
             {canSaveToFolder && onSaveToFolder && (
               <button
                 type="button"
@@ -1598,6 +1702,14 @@ export function EmbeddedPlayer({
               </button>
               <button onClick={handleLoadState} disabled={status !== 'running' && status !== 'paused'}>
                 Load
+              </button>
+              <button
+                onClick={() => void handleSyncGameClock()}
+                disabled={status === 'idle' || busy}
+                title="Save inside the game first, then click to align RTC & Pokémon Gold/Silver/Crystal Pokégear to your computer/phone clock"
+              >
+                <Clock size={14} />
+                Sync Time
               </button>
               <button
                 onClick={() => void handleExportSaveFile()}
@@ -2056,6 +2168,22 @@ export function EmbeddedPlayer({
                       checked={settings.emulateRtcBatteryState}
                       onChange={(val) => onUpdateSettings({ emulateRtcBatteryState: val })}
                       label="RTC Battery State Emulation"
+                    />
+                  </div>
+
+                  <div className="setting-row">
+                    <div className="setting-meta">
+                      <span className="setting-label">Auto-Sync Game Clock on Launch</span>
+                      <span className="setting-desc">
+                        Automatically align the emulated RTC (and Pokémon Gold / Silver / Crystal
+                        Pokégear clock) to your computer or phone&apos;s exact current weekday and
+                        time every time a game boots.
+                      </span>
+                    </div>
+                    <ToggleSwitch
+                      checked={settings.autoSyncClockOnLaunch}
+                      onChange={(val) => onUpdateSettings({ autoSyncClockOnLaunch: val })}
+                      label="Auto-Sync Game Clock on Launch"
                     />
                   </div>
 
