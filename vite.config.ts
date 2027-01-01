@@ -9,7 +9,7 @@ const isolationHeaders = {
 // Offline-first static build with COOP/COEP headers required by mGBA WASM threads
 export default defineConfig({
   plugins: [react()],
-  base: './',
+  base: process.env.VITE_BASE || './',
   optimizeDeps: {
     exclude: ['@thenick775/mgba-wasm'],
   },
