@@ -961,12 +961,13 @@ export default function App() {
       // Release warm hardware session now that ROM + save + RTC are loaded into embedded mGBA
       await client.closeWarmSession('emulator launch').catch(() => {});
 
+      setActiveFolderGame(null);
       setPlayerCartRtcRaw(liveRtcRaw);
       setPlayerRtcBatteryDry(dryBattery);
       if (liveRtcRaw) {
         await persistRtcSidecar(cartInfo.safeFolderName, liveRtcRaw);
       }
-      setPlayerRom(romBytes);
+      setPlayerRom(romBytes.slice());
       setPlayerRomName(romFileName);
       setPlayerSave(saveBytes);
       setPlayerSaveName(saveBytes ? saveFileName : null);
@@ -1896,6 +1897,13 @@ export default function App() {
           onLaunchFolderGame={(game) => void handleLaunchFolderGame(game)}
           onSaveToFolder={(bytes) => void handleSaveToLocalFolder(bytes)}
           onPickLocalFolder={() => void openPlayableLocalFolder()}
+          onStop={() => {
+            setPlayerRom(null);
+            setPlayerRomName(null);
+            setPlayerSave(null);
+            setPlayerSaveName(null);
+            setActiveFolderGame(null);
+          }}
           onLog={addLocalLog}
           busy={busy}
         />

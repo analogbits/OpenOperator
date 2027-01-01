@@ -215,6 +215,7 @@ interface EmbeddedPlayerProps {
   onLaunchFolderGame?: (game: LocalFolderGame) => void;
   onSaveToFolder?: (liveSaveBytes: Uint8Array) => void;
   onPickLocalFolder?: () => void;
+  onStop?: () => void;
   onLog?: (level: 'info' | 'warn' | 'error' | 'success', message: string, detail?: string) => void;
   busy: boolean;
 }
@@ -308,6 +309,7 @@ export function EmbeddedPlayer({
   onLaunchFolderGame,
   onSaveToFolder,
   onPickLocalFolder,
+  onStop,
   onLog,
   busy,
 }: EmbeddedPlayerProps) {
@@ -653,7 +655,10 @@ export function EmbeddedPlayer({
   );
 
   useEffect(() => {
-    if (!romBytes || !romFileName) return;
+    if (!romBytes || !romFileName) {
+      lastBootedRef.current = null;
+      return;
+    }
     if (lastBootedRef.current === romBytes) return;
     lastBootedRef.current = romBytes;
     void bootGame(romBytes, romFileName, initialSaveBytes, saveFileName);
@@ -804,12 +809,12 @@ export function EmbeddedPlayer({
     setLoadedGame(null);
     setLoadedSize(0);
     setHandheldMode(false);
-    lastBootedRef.current = null;
     activeRomBytesRef.current = null;
     activeRomNameRef.current = null;
     activeSaveBytesRef.current = null;
     activeSaveNameRef.current = null;
     lastAutoSavedHexRef.current = 0;
+    onStop?.();
   };
 
   const togglePause = () => {
