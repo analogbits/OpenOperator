@@ -157,6 +157,29 @@ function stripSaveRtcTrailer(raw: Uint8Array): Uint8Array {
   return raw;
 }
 
+export function getGbMbc3RtcInfo(rom: Uint8Array | null): {
+  hasMbc3Rtc: boolean;
+  sramSizeBytes: number;
+} {
+  if (!rom || rom.byteLength < 0x150) {
+    return { hasMbc3Rtc: false, sramSizeBytes: 0 };
+  }
+  const cartType = rom[0x147];
+  // 0x0F = MBC3+TIMER+BATTERY, 0x10 = MBC3+TIMER+RAM+BATTERY
+  const hasMbc3Rtc = cartType === 0x0f || cartType === 0x10;
+  const ramCode = rom[0x149];
+  const sramByCode: Record<number, number> = {
+    0x00: 0,
+    0x01: 2048,
+    0x02: 8192,
+    0x03: 32768,
+    0x04: 131072,
+    0x05: 65536,
+  };
+  const sramSizeBytes = cartType === 0x0f ? 0 : (sramByCode[ramCode] ?? 0);
+  return { hasMbc3Rtc, sramSizeBytes };
+}
+
 export function buildMgbaRtc48FromDate(targetDate: Date): {
   rtc48Bytes: Uint8Array;
   dayOfYear: number;
@@ -165,10 +188,13 @@ export function buildMgbaRtc48FromDate(targetDate: Date): {
   second: number;
 } {
   const startOfYear = new Date(targetDate.getFullYear(), 0, 1);
-  const dayOfYear = Math.min(
-    511,
-    Math.max(0, Math.floor((targetDate.getTime() - startOfYear.getTime()) / 86_400_000))
+  const rawDayOfYear = Math.max(
+    0,
+    Math.floor((targetDate.getTime() - startOfYear.getTime()) / 86_400_000)
   );
+  // Shift by Jan 1's weekday (0=Sun..6=Sat) so `dayOfYear % 7 === targetDate.getDay()`
+  // on every date of the year while advancing monotonically within 0..511!
+  const dayOfYear = Math.min(511, rawDayOfYear + startOfYear.getDay());
   const second = targetDate.getSeconds();
   const minute = targetDate.getMinutes();
   const hour = targetDate.getHours();
@@ -223,11 +249,34 @@ export function syncSaveAndRtcToDeviceClock(
   patchedGen2Variant: Gen2Variant | null;
 } {
   const { rtc48Bytes, dayOfYear, hour, minute, second } = buildMgbaRtc48FromDate(targetDate);
+  const mbc3 = getGbMbc3RtcInfo(rom);
+
   if (!rawSave || rawSave.byteLength === 0) {
+    // Even when a local MBC3+TIMER ROM has no .sav file yet (e.g., Open ROM without .sav,
+    // RTC test ROMs, or starting a brand new game), synthesize blank 0xFF SRAM + 48 B RTC footer
+    // for mGBA's in-memory virtual FS so the clock immediately matches the local device!
+    let combinedMgbaSaveBytes: Uint8Array | null = null;
+    if (mbc3.hasMbc3Rtc) {
+      combinedMgbaSaveBytes = new Uint8Array(mbc3.sramSizeBytes + 48);
+      if (mbc3.sramSizeBytes > 0) {
+        combinedMgbaSaveBytes.fill(0xff, 0, mbc3.sramSizeBytes);
+      }
+      combinedMgbaSaveBytes.set(rtc48Bytes, mbc3.sramSizeBytes);
+    }
     return {
       saveBytes: null,
       rtc48Bytes,
-      combinedMgbaSaveBytes: null,
+      combinedMgbaSaveBytes,
+      patchedGen2Variant: null,
+    };
+  }
+
+  // Handle a 48-byte RTC-only buffer on 0-SRAM MBC3+TIMER carts (0x147 === 0x0F)
+  if (rawSave.byteLength === 48 && mbc3.hasMbc3Rtc && mbc3.sramSizeBytes === 0) {
+    return {
+      saveBytes: null,
+      rtc48Bytes,
+      combinedMgbaSaveBytes: rtc48Bytes.slice(),
       patchedGen2Variant: null,
     };
   }
@@ -253,10 +302,10 @@ export function syncSaveAndRtcToDeviceClock(
   }
 
   let combinedMgbaSaveBytes: Uint8Array;
-  if (pureSave.byteLength === 32768) {
-    combinedMgbaSaveBytes = new Uint8Array(32768 + 48);
+  if (mbc3.hasMbc3Rtc || pureSave.byteLength === 32768) {
+    combinedMgbaSaveBytes = new Uint8Array(pureSave.byteLength + 48);
     combinedMgbaSaveBytes.set(pureSave, 0);
-    combinedMgbaSaveBytes.set(rtc48Bytes, 32768);
+    combinedMgbaSaveBytes.set(rtc48Bytes, pureSave.byteLength);
   } else {
     combinedMgbaSaveBytes = pureSave.slice();
   }

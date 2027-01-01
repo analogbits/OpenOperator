@@ -106,9 +106,35 @@ test('syncSaveAndRtcToDeviceClock builds 48B RTC footer and patches Gen 2 Pokég
   assert.ok(res.combinedMgbaSaveBytes && res.combinedMgbaSaveBytes.byteLength === 32768 + 48);
   assert.equal(parseGen2ClockInfo(res.saveBytes!, 'gs')?.checksumValid, true);
 
-  // Verify 48B RTC footer live registers match 20:35:42
+  // Verify 48B RTC footer live registers match 20:35:42 and weekday-aligned day counter (% 7 === 5 Friday)
   const dv = new DataView(res.rtc48Bytes.buffer);
   assert.equal(dv.getUint32(0, true), 42);
   assert.equal(dv.getUint32(4, true), 35);
   assert.equal(dv.getUint32(8, true), 20);
+  const dayCounter = dv.getUint32(12, true) | ((dv.getUint32(16, true) & 1) << 8);
+  assert.equal(dayCounter % 7, now.getDay());
+});
+
+test('syncSaveAndRtcToDeviceClock synthesizes blank SRAM + 48B RTC footer for local MBC3 ROMs with no .sav yet', () => {
+  const rom = new Uint8Array(0x150);
+  rom[0x147] = 0x10; // MBC3+TIMER+RAM+BATTERY
+  rom[0x149] = 0x03; // 32 KiB SRAM
+
+  const now = new Date(2027, 0, 1, 21, 5, 19); // Friday Jan 1 2027, 21:05:19
+  const res = syncSaveAndRtcToDeviceClock(rom, null, now);
+
+  assert.equal(res.saveBytes, null);
+  assert.ok(res.combinedMgbaSaveBytes && res.combinedMgbaSaveBytes.byteLength === 32768 + 48);
+  assert.equal(res.combinedMgbaSaveBytes![0], 0xff);
+  assert.equal(res.combinedMgbaSaveBytes![32767], 0xff);
+
+  const dv = new DataView(
+    res.combinedMgbaSaveBytes!.buffer,
+    res.combinedMgbaSaveBytes!.byteOffset + 32768,
+    48
+  );
+  assert.equal(dv.getUint32(0, true), 19);
+  assert.equal(dv.getUint32(4, true), 5);
+  assert.equal(dv.getUint32(8, true), 21);
+  assert.equal(dv.getUint32(12, true) % 7, 5); // Friday
 });
