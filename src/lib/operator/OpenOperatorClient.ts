@@ -10,6 +10,7 @@ import {
   crc32,
   decodeCameraFrame,
   isStatus,
+  mergeCartridgeSignatures,
   sameCartridge,
   statusText,
 } from './protocol.ts';
@@ -438,6 +439,11 @@ export class OpenOperatorClient {
     return this.warmSessionCart !== null;
   }
 
+  /** Latest in-session `Cartridge` signature captured while 5V bus power was active, if warm. */
+  getWarmSessionCart(): Cartridge | null {
+    return this.warmSessionCart;
+  }
+
   /**
    * Read cartridge status safely (serialized with active/warm sessions so rapid refreshes
    * never power-cycle an open warm session and stall MBC3 RTC).
@@ -459,6 +465,7 @@ export class OpenOperatorClient {
         if (!cart.headerValid || !sameCartridge(this.warmSessionCart, cart)) {
           await this.closeWarmSessionInternal('cartridge changed/removed');
         } else {
+          cart = mergeCartridgeSignatures(cart, this.warmSessionCart);
           this.warmSessionCart = cart;
           this.warmSessionLastUsedAt = Date.now();
           this.scheduleWarmSessionClose();
@@ -533,6 +540,10 @@ export class OpenOperatorClient {
             'Cartridge mismatch: the inserted cartridge does not match the expected game. Operation aborted to protect your data.',
             'CART_MISMATCH'
           );
+        }
+        if (expectedCart) {
+          sessionCart = mergeCartridgeSignatures(expectedCart, sessionCart);
+          this.warmSessionCart = sessionCart;
         }
         const res = await fn(sessionCart);
         this.warmSessionLastUsedAt = Date.now();

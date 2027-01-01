@@ -299,7 +299,7 @@ export function parseSignature(raw: Uint8Array): Cartridge {
 
 export function sameCartridge(a: Cartridge, b: Cartridge): boolean {
   return (
-    a.typeByte === b.typeByte &&
+    (a.typeByte & 0xf0) === (b.typeByte & 0xf0) &&
     a.romSize === b.romSize &&
     a.saveSize === b.saveSize &&
     a.saveChipType === b.saveChipType &&
@@ -308,6 +308,24 @@ export function sameCartridge(a: Cartridge, b: Cartridge): boolean {
     a.headerBytes.length === b.headerBytes.length &&
     a.headerBytes.every((v, i) => v === b.headerBytes[i])
   );
+}
+
+/**
+ * Merge pre-session `cartStatus()` and in-session `sessionBegin()` (`CART_STATUS` with `[0x01]`)
+ * signatures for the same inserted cartridge so any flashcart/counterfeit flags only reported once
+ * 5V bus power is active are promoted cleanly.
+ */
+export function mergeCartridgeSignatures(base: Cartridge, inSession?: Cartridge | null): Cartridge {
+  if (!inSession || !sameCartridge(base, inSession)) return base;
+  const flashcart = Boolean(base.flashcart || inSession.flashcart);
+  const counterfeit = Boolean(base.counterfeit || inSession.counterfeit);
+  const mergedTypeByte = (inSession.typeByte & 0xf0) | ((base.typeByte | inSession.typeByte) & 0x0f);
+  return {
+    ...inSession,
+    typeByte: mergedTypeByte,
+    flashcart,
+    counterfeit,
+  };
 }
 
 export function cameraDefaults(): CameraSettings {

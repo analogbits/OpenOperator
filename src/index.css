@@ -1327,3 +1327,130 @@ input[type='checkbox'] {
   background: #94a3b8;
   box-shadow: 0 0 6px rgba(148, 163, 184, 0.35);
 }
+
+.cart-status-pill-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.cart-status-pill.interactive {
+  cursor: pointer;
+  text-align: left;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease;
+}
+
+.cart-status-pill.interactive:hover {
+  border-color: rgba(148, 163, 184, 0.48);
+  background: rgba(22, 30, 42, 0.88);
+}
+
+.cart-status-chevron {
+  opacity: 0.55;
+  margin-left: -0.35rem;
+  transition:
+    transform 0.15s ease,
+    opacity 0.15s ease;
+}
+
+.cart-status-pill.interactive:hover .cart-status-chevron {
+  opacity: 0.9;
+}
+
+.cart-status-chevron.open {
+  transform: rotate(180deg);
+  opacity: 0.95;
+}
+
+.cart-status-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 60;
+  width: min(370px, calc(100vw - 2rem));
+  padding: 0.75rem;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: #0f1621;
+  box-shadow: 0 18px 42px -10px rgba(0, 0, 0, 0.85);
+}
+
+.cart-status-popover-title {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #f8fafc;
+  margin-bottom: 0.25rem;
+}
+
+.cart-status-popover-desc {
+  font-size: 0.74rem;
+  line-height: 1.4;
+  color: var(--text-muted);
+  margin-bottom: 0.6rem;
+}
+
+.cart-status-options {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.cart-status-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.5rem 0.6rem;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(15, 23, 36, 0.75);
+  text-align: left;
+  cursor: pointer;
+}
+
+.cart-status-option:hover {
+  border-color: rgba(148, 163, 184, 0.38);
+  background: rgba(24, 35, 52, 0.9);
+}
+
+.cart-status-option.selected {
+  border-color: rgba(52, 211, 153, 0.55);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.cart-status-option-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  flex-shrink: 0;
+}
+
+.cart-status-option-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.cart-status-option-label {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-weight: 650;
+  color: #f1f5f9;
+}
+
+.cart-status-option-sub {
+  font-size: 0.7rem;
+  line-height: 1.32;
+  color: var(--text-muted);
+  white-space: normal;
+}
+
+.cart-status-option-check {
+  color: var(--accent);
+  flex-shrink: 0;
+  margin-top: 2px;
+}

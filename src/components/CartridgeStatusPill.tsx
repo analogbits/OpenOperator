@@ -1,85 +1,81 @@
-import type { ParsedCartridgeInfo } from '../lib/operator';
+import { useEffect, useRef, useState } from 'react';
+import { ChevronDown, Check } from 'lucide-react';
+import type { CartridgeHardwareMode, ParsedCartridgeInfo } from '../lib/operator';
+import { classifyCartridgeStatus } from '../lib/operator/cartridgeStatus';
+import type { CartridgeClassification, CartridgeDotTone } from '../lib/operator/cartridgeStatus';
 
-export type CartridgeDotTone = 'green' | 'amber' | 'red' | 'slate';
+export { classifyCartridgeStatus };
+export type { CartridgeClassification, CartridgeDotTone };
 
-export interface CartridgeClassification {
-  authenticityLabel: string;
-  authenticityTone: CartridgeDotTone;
-  authenticityHint: string;
-  writabilityLabel: string;
-  writabilityTone: CartridgeDotTone;
-  writabilityHint: string;
-}
-
-export function classifyCartridgeStatus(info: ParsedCartridgeInfo): CartridgeClassification {
-  if (!info.headerValid) {
-    return {
-      authenticityLabel: 'Unrecognized cartridge',
-      authenticityTone: 'red',
-      authenticityHint: 'No valid Nintendo cartridge header detected — clean the pins and re-seat.',
-      writabilityLabel: 'No valid header',
-      writabilityTone: 'slate',
-      writabilityHint: 'Cartridge bus could not read a valid ROM header.',
-    };
-  }
-
-  const isUnofficial = Boolean(info.flashcart || info.counterfeit || info.isCustomOrHack);
-  const authenticityLabel = isUnofficial ? 'Unofficial cartridge' : 'Official cartridge';
-  const authenticityTone: CartridgeDotTone = isUnofficial ? 'amber' : 'green';
-  const authenticityHint = info.counterfeit
-    ? 'Hardware signature flagged this cartridge as an unofficial reproduction / bootleg.'
-    : info.flashcart
-      ? 'Programmable flashcart hardware detected (custom / rewritable board).'
-      : info.isCustomOrHack
-        ? 'Modified header or non-retail ROM checksum detected (custom build / ROM hack).'
-        : 'Matches official OEM Nintendo cartridge signature and header checksum.';
-
-  if (info.flashcart) {
-    return {
-      authenticityLabel,
-      authenticityTone,
-      authenticityHint,
-      writabilityLabel: 'Rewritable cartridge',
-      writabilityTone: 'green',
-      writabilityHint: 'Programmable NOR flash detected — ROM and save memory can be rewritten.',
-    };
-  }
-
-  if (info.counterfeit) {
-    return {
-      authenticityLabel,
-      authenticityTone,
-      authenticityHint,
-      writabilityLabel: 'Non-rewritable cartridge',
-      writabilityTone: 'amber',
-      writabilityHint: 'Unofficial reproduction without a supported rewritable flashcart signature.',
-    };
-  }
-
-  return {
-    authenticityLabel,
-    authenticityTone,
-    authenticityHint,
-    writabilityLabel: 'Read-only cartridge',
-    writabilityTone: 'slate',
-    writabilityHint: 'Factory mask-ROM retail cartridge (ROM is read-only; save memory is writable).',
-  };
-}
+const HARDWARE_MODE_OPTIONS: ReadonlyArray<{
+  mode: CartridgeHardwareMode;
+  title: string;
+  subtitle: string;
+  dots: [CartridgeDotTone, CartridgeDotTone];
+}> = [
+  {
+    mode: 'auto',
+    title: 'Auto-detect (@epilogue/opsdk)',
+    subtitle: 'Use live GB Operator passive hardware signature & ROM header',
+    dots: ['green', 'slate'],
+  },
+  {
+    mode: 'rewritable-flashcart',
+    title: 'Unofficial · Rewritable cartridge',
+    subtitle: 'Stealth flashcarts with OEM-accurate mappers (BennVenn MBC3000, InsideGadgets, GBxCart)',
+    dots: ['amber', 'green'],
+  },
+  {
+    mode: 'unofficial-repro',
+    title: 'Unofficial · Non-rewritable cartridge',
+    subtitle: 'Fixed reproduction / bootleg cartridge without rewritable flash support',
+    dots: ['amber', 'amber'],
+  },
+  {
+    mode: 'official-readonly',
+    title: 'Official · Read-only cartridge',
+    subtitle: 'Factory Nintendo mask-ROM retail cartridge',
+    dots: ['green', 'slate'],
+  },
+];
 
 interface CartridgeStatusPillProps {
   info: ParsedCartridgeInfo;
   compact?: boolean;
+  onChangeHardwareMode?: (mode: CartridgeHardwareMode) => void;
 }
 
-export function CartridgeStatusPill({ info, compact = false }: CartridgeStatusPillProps) {
+export function CartridgeStatusPill({
+  info,
+  compact = false,
+  onChangeHardwareMode,
+}: CartridgeStatusPillProps) {
   const status = classifyCartridgeStatus(info);
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const currentMode: CartridgeHardwareMode = info.hardwareMode ?? 'auto';
+  const interactive = Boolean(onChangeHardwareMode && info.headerValid);
 
-  return (
-    <div
-      className={`cart-status-pill ${compact ? 'compact' : ''}`}
-      role="status"
-      aria-label={`${status.authenticityLabel}, ${status.writabilityLabel}`}
-    >
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  const pillContent = (
+    <>
       <span className="cart-status-item" title={status.authenticityHint}>
         <span className={`cart-status-dot ${status.authenticityTone}`} aria-hidden="true" />
         <span>{status.authenticityLabel}</span>
@@ -88,6 +84,78 @@ export function CartridgeStatusPill({ info, compact = false }: CartridgeStatusPi
         <span className={`cart-status-dot ${status.writabilityTone}`} aria-hidden="true" />
         <span>{status.writabilityLabel}</span>
       </span>
+      {interactive && (
+        <ChevronDown
+          size={compact ? 12 : 13}
+          className={`cart-status-chevron ${open ? 'open' : ''}`}
+          aria-hidden="true"
+        />
+      )}
+    </>
+  );
+
+  if (!interactive) {
+    return (
+      <div
+        className={`cart-status-pill ${compact ? 'compact' : ''}`}
+        role="status"
+        aria-label={`${status.authenticityLabel}, ${status.writabilityLabel}`}
+      >
+        {pillContent}
+      </div>
+    );
+  }
+
+  return (
+    <div ref={wrapRef} className="cart-status-pill-wrap">
+      <button
+        type="button"
+        className={`cart-status-pill interactive ${compact ? 'compact' : ''}`}
+        aria-label={`${status.authenticityLabel}, ${status.writabilityLabel} — click to configure physical cartridge board type`}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        title="Click to set physical cartridge hardware type (e.g. BennVenn MBC3000 rewritable flashcart vs OEM retail)"
+        onClick={() => setOpen((v) => !v)}
+      >
+        {pillContent}
+      </button>
+
+      {open && (
+        <div className="cart-status-popover" role="dialog" aria-label="Cartridge Hardware Type">
+          <div className="cart-status-popover-title">Cartridge Hardware Type</div>
+          <div className="cart-status-popover-desc">
+            Stealth flashcarts like <strong>BennVenn MBC3000</strong> emulate OEM Nintendo MBC3 on
+            passive <code className="mono">@epilogue/opsdk</code> reads. Saved automatically for{' '}
+            <code className="mono">{info.safeFolderName}</code>.
+          </div>
+          <div className="cart-status-options">
+            {HARDWARE_MODE_OPTIONS.map((opt) => {
+              const selected = currentMode === opt.mode;
+              return (
+                <button
+                  key={opt.mode}
+                  type="button"
+                  className={`cart-status-option ${selected ? 'selected' : ''}`}
+                  onClick={() => {
+                    onChangeHardwareMode?.(opt.mode);
+                    setOpen(false);
+                  }}
+                >
+                  <span className="cart-status-option-dots" aria-hidden="true">
+                    <span className={`cart-status-dot ${opt.dots[0]}`} />
+                    <span className={`cart-status-dot ${opt.dots[1]}`} />
+                  </span>
+                  <span className="cart-status-option-text">
+                    <span className="cart-status-option-label">{opt.title}</span>
+                    <span className="cart-status-option-sub">{opt.subtitle}</span>
+                  </span>
+                  {selected && <Check size={14} className="cart-status-option-check" />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

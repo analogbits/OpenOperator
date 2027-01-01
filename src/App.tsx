@@ -5,9 +5,11 @@ import {
   DesktopOperator,
   MockOperator,
   OpenOperatorClient,
+  applyCartridgeHardwareMode,
   formatBytes,
   formatCrc32,
   getDesktopBridge,
+  isValidHardwareMode,
   listVaultBackups,
   parseCartridgeInfo,
   storeVersionedBackup,
@@ -16,12 +18,14 @@ import {
 } from './lib/operator';
 import { stripRtcFooter } from './lib/operator/OpenOperatorClient';
 import {
+  KNOWN_RETAIL_CRCS,
   isKnownRetailCrc,
   isSerialDisconnectedError,
   verifyCachedRomMatch,
 } from './lib/operator/romHeader';
 import type {
   CapabilitySummary,
+  CartridgeHardwareMode,
   DirectoryPickerWindow,
   LogEntry,
   MockPreset,
@@ -32,7 +36,7 @@ import { buildPlaySyncFileNames, recommendedEmulator } from './lib/playSync/play
 import type { PlaySyncSession } from './lib/playSync/playSync';
 import { loadAppSettings, saveAppSettings } from './lib/settings';
 import type { AppSettings } from './lib/settings';
-import { crc32 } from './lib/operator/protocol';
+import { crc32, mergeCartridgeSignatures } from './lib/operator/protocol';
 import { ConnectionBar } from './components/ConnectionBar';
 import { CartridgeInspector } from './components/CartridgeInspector';
 import { SaveManager } from './components/SaveManager';
@@ -373,6 +377,101 @@ export default function App() {
     addLocalLog('info', `Cleared cover art for ${cartInfo.title}`);
   }, [cartInfo, addLocalLog]);
 
+  const readSavedHardwareMode = useCallback(
+    async (safeFolderName: string): Promise<CartridgeHardwareMode> => {
+      let localMode: CartridgeHardwareMode = 'auto';
+      try {
+        const rawMap = localStorage.getItem('openoperator.hardwareModes.v1');
+        if (rawMap) {
+          const parsed = JSON.parse(rawMap) as Record<string, unknown>;
+          if (isValidHardwareMode(parsed[safeFolderName])) {
+            localMode = parsed[safeFolderName];
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+
+      if (desktopBridge) {
+        try {
+          const metaBytes = await desktopBridge.vaultReadFile(safeFolderName, 'meta.json');
+          if (metaBytes && metaBytes.length > 0) {
+            const metaText = new TextDecoder().decode(Uint8Array.from(metaBytes));
+            const meta = JSON.parse(metaText) as { hardwareMode?: unknown };
+            if (isValidHardwareMode(meta?.hardwareMode)) {
+              try {
+                const rawMap = localStorage.getItem('openoperator.hardwareModes.v1');
+                const map = rawMap ? (JSON.parse(rawMap) as Record<string, string>) : {};
+                map[safeFolderName] = meta.hardwareMode;
+                localStorage.setItem('openoperator.hardwareModes.v1', JSON.stringify(map));
+              } catch {
+                // ignore storage errors
+              }
+              return meta.hardwareMode;
+            }
+          }
+        } catch {
+          // ignore unreadable meta.json
+        }
+      }
+
+      return localMode;
+    },
+    [desktopBridge]
+  );
+
+  const handleSetHardwareMode = useCallback(
+    async (mode: CartridgeHardwareMode) => {
+      if (!cartInfo) return;
+      const folder = cartInfo.safeFolderName;
+      setCartInfo((prev) => (prev ? applyCartridgeHardwareMode(prev, mode) : prev));
+
+      try {
+        const rawMap = localStorage.getItem('openoperator.hardwareModes.v1');
+        const map = rawMap ? (JSON.parse(rawMap) as Record<string, string>) : {};
+        if (mode === 'auto') {
+          delete map[folder];
+        } else {
+          map[folder] = mode;
+        }
+        localStorage.setItem('openoperator.hardwareModes.v1', JSON.stringify(map));
+      } catch {
+        // ignore storage quota errors
+      }
+
+      if (desktopBridge) {
+        try {
+          let existingMeta: Record<string, unknown> = {};
+          const metaBytes = await desktopBridge.vaultReadFile(folder, 'meta.json');
+          if (metaBytes && metaBytes.length > 0) {
+            const parsed = JSON.parse(new TextDecoder().decode(Uint8Array.from(metaBytes)));
+            if (parsed && typeof parsed === 'object') existingMeta = parsed as Record<string, unknown>;
+          }
+          if (mode === 'auto') {
+            delete existingMeta.hardwareMode;
+          } else {
+            existingMeta.hardwareMode = mode;
+          }
+          const outBytes = new TextEncoder().encode(JSON.stringify(existingMeta, null, 2));
+          await desktopBridge.vaultWriteFile(folder, 'meta.json', Array.from(outBytes));
+        } catch {
+          // ignore vault write errors
+        }
+      }
+
+      const modeLabel =
+        mode === 'rewritable-flashcart'
+          ? 'Unofficial · Rewritable cartridge'
+          : mode === 'unofficial-repro'
+            ? 'Unofficial · Non-rewritable cartridge'
+            : mode === 'official-readonly'
+              ? 'Official · Read-only cartridge'
+              : 'Auto-detect (@epilogue/opsdk)';
+      addLocalLog('success', `Cartridge hardware type set to ${modeLabel}`, folder);
+    },
+    [cartInfo, desktopBridge, addLocalLog]
+  );
+
   const refreshCartridge = useCallback(
     async (clientOverride?: OpenOperatorClient) => {
       const client = clientOverride ?? clientRef.current;
@@ -380,16 +479,21 @@ export default function App() {
       setErrorBanner(null);
       setBusy(true);
       try {
-        const status = await client.inspectCartridge(false);
+        const preStatus = await client.inspectCartridge(false);
         let headerChunk: Uint8Array | undefined;
-        if (status.headerValid && status.romSize >= 512) {
+        if (preStatus.headerValid && preStatus.romSize >= 512) {
           try {
-            headerChunk = await client.readHeaderChunk(status);
+            headerChunk = await client.readHeaderChunk(preStatus);
           } catch {
             // Fall back to signature-only metadata if header read fails
           }
         }
-        const parsed = parseCartridgeInfo(status, headerChunk);
+        const status = mergeCartridgeSignatures(preStatus, client.getWarmSessionCart());
+        const baseParsed = parseCartridgeInfo(status, headerChunk);
+        const savedMode = baseParsed.headerValid
+          ? await readSavedHardwareMode(baseParsed.safeFolderName)
+          : 'auto';
+        const parsed = applyCartridgeHardwareMode(baseParsed, savedMode);
         setCart(status);
         setCartInfo(parsed);
         setCoverDataUrl(null);
@@ -423,7 +527,7 @@ export default function App() {
         setBusy(false);
       }
     },
-    [addLocalLog, handleUnexpectedDisconnect, loadBackupsForFolder, loadCoverForFolder]
+    [addLocalLog, handleUnexpectedDisconnect, loadBackupsForFolder, loadCoverForFolder, readSavedHardwareMode]
   );
 
   const attachClient = useCallback(
@@ -870,7 +974,12 @@ export default function App() {
                 ? {
                     ...prev,
                     romCrc32Hex: crcHex,
-                    isCustomOrHack: prev.isCustomOrHack || (Boolean(prev.gameCode) && !isKnownRetailCrc(prev.gameCode, crcHex) && prev.flashcart),
+                    isCustomOrHack:
+                      prev.isCustomOrHack ||
+                      (Boolean(prev.gameCode) &&
+                        prev.gameCode.toUpperCase() in KNOWN_RETAIL_CRCS &&
+                        !isKnownRetailCrc(prev.gameCode, crcHex) &&
+                        prev.flashcart),
                   }
                 : prev
             );
@@ -902,7 +1011,12 @@ export default function App() {
             ? {
                 ...prev,
                 romCrc32Hex: crcHex,
-                isCustomOrHack: prev.isCustomOrHack || (Boolean(prev.flashcart || prev.counterfeit) && !isKnownRetailCrc(prev.gameCode, crcHex)),
+                isCustomOrHack:
+                  prev.isCustomOrHack ||
+                  (Boolean(prev.flashcart || prev.counterfeit) &&
+                    Boolean(prev.gameCode) &&
+                    prev.gameCode.toUpperCase() in KNOWN_RETAIL_CRCS &&
+                    !isKnownRetailCrc(prev.gameCode, crcHex)),
               }
             : prev
         );
@@ -1425,16 +1539,21 @@ export default function App() {
 
     try {
       // 1. Always perform a full cartridge refresh first in case the user swapped carts
-      const freshCart = await client.inspectCartridge(false);
+      const preFreshCart = await client.inspectCartridge(false);
       let freshHeaderChunk: Uint8Array | undefined;
-      if (freshCart.headerValid && freshCart.romSize >= 512) {
+      if (preFreshCart.headerValid && preFreshCart.romSize >= 512) {
         try {
-          freshHeaderChunk = await client.readHeaderChunk(freshCart);
+          freshHeaderChunk = await client.readHeaderChunk(preFreshCart);
         } catch (hdrErr) {
           if (isSerialDisconnectedError(hdrErr)) throw hdrErr;
         }
       }
-      const activeInfo = parseCartridgeInfo(freshCart, freshHeaderChunk);
+      const freshCart = mergeCartridgeSignatures(preFreshCart, client.getWarmSessionCart());
+      const baseActiveInfo = parseCartridgeInfo(freshCart, freshHeaderChunk);
+      const savedDiagMode = baseActiveInfo.headerValid
+        ? await readSavedHardwareMode(baseActiveInfo.safeFolderName)
+        : 'auto';
+      const activeInfo = applyCartridgeHardwareMode(baseActiveInfo, savedDiagMode);
       setCart(freshCart);
       setCartInfo(activeInfo);
       setCoverDataUrl(null);
@@ -1731,6 +1850,7 @@ export default function App() {
         onDisconnect={() => void handleDisconnect()}
         onPickFolder={() => void handlePickFolder()}
         onOpenVaultInOs={isDesktop ? () => void handleOpenVaultInOs() : undefined}
+        onChangeHardwareMode={(mode) => void handleSetHardwareMode(mode)}
       />
 
       {isBrowserUnsupported && (
@@ -1869,6 +1989,7 @@ export default function App() {
           onDumpSave={() => void handleDumpSave('manual')}
           onSetCover={(file) => void handleSetCover(file)}
           onClearCover={handleClearCover}
+          onChangeHardwareMode={(mode) => void handleSetHardwareMode(mode)}
         />
       )}
 
@@ -2062,7 +2183,12 @@ export default function App() {
       )}
 
       {activeTab === 'flasher' && (
-        <FlasherPanel info={cartInfo} busy={busy} onLog={addLocalLog} />
+        <FlasherPanel
+          info={cartInfo}
+          busy={busy}
+          onLog={addLocalLog}
+          onChangeHardwareMode={(mode) => void handleSetHardwareMode(mode)}
+        />
       )}
 
       {activeTab === 'help' && <HelpPanel />}

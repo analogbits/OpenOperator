@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatBytes, formatCrc32 } from '../lib/operator';
-import type { ParsedCartridgeInfo } from '../lib/operator';
+import type { CartridgeHardwareMode, ParsedCartridgeInfo } from '../lib/operator';
 import { CartridgeStatusPill } from './CartridgeStatusPill';
 
 interface CartridgeInspectorProps {
@@ -34,6 +34,7 @@ interface CartridgeInspectorProps {
   onDumpSave: () => void;
   onSetCover: (file: File) => void;
   onClearCover: () => void;
+  onChangeHardwareMode?: (mode: CartridgeHardwareMode) => void;
 }
 
 export function CartridgeInspector({
@@ -51,6 +52,7 @@ export function CartridgeInspector({
   onDumpSave,
   onSetCover,
   onClearCover,
+  onChangeHardwareMode,
 }: CartridgeInspectorProps) {
   const [showRaw, setShowRaw] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -214,7 +216,7 @@ export function CartridgeInspector({
                 {` · ${info.region}`}
               </div>
               <div style={{ marginBottom: '0.6rem' }}>
-                <CartridgeStatusPill info={info} />
+                <CartridgeStatusPill info={info} onChangeHardwareMode={onChangeHardwareMode} />
               </div>
               <div className="row" style={{ gap: '0.4rem' }}>
                 <span className={`badge ${info.headerValid ? 'ok' : 'danger'}`}>

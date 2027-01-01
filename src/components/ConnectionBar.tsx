@@ -1,5 +1,10 @@
 import { Cpu, ExternalLink, FolderOpen, PlugZap, ShieldCheck, Unplug, Usb } from 'lucide-react';
-import type { CapabilitySummary, MockPreset, ParsedCartridgeInfo } from '../lib/operator';
+import type {
+  CapabilitySummary,
+  CartridgeHardwareMode,
+  MockPreset,
+  ParsedCartridgeInfo,
+} from '../lib/operator';
 import { CartridgeStatusPill } from './CartridgeStatusPill';
 
 interface ConnectionBarProps {
@@ -19,6 +24,7 @@ interface ConnectionBarProps {
   onDisconnect: () => void;
   onPickFolder: () => void;
   onOpenVaultInOs?: () => void;
+  onChangeHardwareMode?: (mode: CartridgeHardwareMode) => void;
 }
 
 export function ConnectionBar({
@@ -38,6 +44,7 @@ export function ConnectionBar({
   onDisconnect,
   onPickFolder,
   onOpenVaultInOs,
+  onChangeHardwareMode,
 }: ConnectionBarProps) {
   return (
     <header className="card">
@@ -207,7 +214,13 @@ export function ConnectionBar({
               Sensor
             </span>
           )}
-          {cartInfo && <CartridgeStatusPill info={cartInfo} compact />}
+          {cartInfo && (
+            <CartridgeStatusPill
+              info={cartInfo}
+              compact
+              onChangeHardwareMode={onChangeHardwareMode}
+            />
+          )}
           {cartInfo?.hasBattery && (
             <span className="badge ok" title="Cartridge has a coin-cell battery for save/RTC retention">
               Battery

@@ -910,9 +910,25 @@ ipcMain.handle('sync:run', async (_event, target = 'all', direction = 'both') =>
 });
 
 const KNOWN_RETAIL_CRCS = {
+  AAXE: new Set(['8AD48636']),
+  AAXP: new Set(['8AD48636']),
+  AAUE: new Set(['6BDE3C3E']),
+  AAUP: new Set(['6BDE3C3E']),
   BYTE: new Set(['3358E30A', 'EE6F5188', '4D098744']),
   BYTP: new Set(['3358E30A', 'EE6F5188']),
 };
+
+async function readExistingMetaJson(metaPath) {
+  try {
+    if (fs.existsSync(metaPath)) {
+      const parsed = JSON.parse(await fsp.readFile(metaPath, 'utf8'));
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {
+    // ignore malformed meta.json
+  }
+  return {};
+}
 
 ipcMain.handle('meta:fetchCoverArt', async (_event, gameFolder, platform, rawTitle, gameCode, options = {}) => {
   const gameDir = path.join(VAULT_ROOT, gameFolder);
@@ -968,10 +984,11 @@ ipcMain.handle('meta:fetchCoverArt', async (_event, gameFolder, platform, rawTit
       if (buf && buf.length > 1000) {
         await ensureDir(gameDir);
         await fsp.writeFile(coverPath, buf);
+        const existingMeta = await readExistingMetaJson(metaPath);
         await fsp.writeFile(
           metaPath,
           JSON.stringify(
-            { displayTitle, source: codeEntry.exactFile, fetchedAt: new Date().toISOString() },
+            { ...existingMeta, displayTitle, source: codeEntry.exactFile, fetchedAt: new Date().toISOString() },
             null,
             2
           )
@@ -1006,9 +1023,14 @@ ipcMain.handle('meta:fetchCoverArt', async (_event, gameFolder, platform, rawTit
       if (buf && buf.length > 1000) {
         await ensureDir(gameDir);
         await fsp.writeFile(coverPath, buf);
+        const existingMeta = await readExistingMetaJson(metaPath);
         await fsp.writeFile(
           metaPath,
-          JSON.stringify({ displayTitle, source: fileName, fetchedAt: new Date().toISOString() }, null, 2)
+          JSON.stringify(
+            { ...existingMeta, displayTitle, source: fileName, fetchedAt: new Date().toISOString() },
+            null,
+            2
+          )
         );
         return { displayTitle, coverBytes: Array.from(buf), cached: false };
       }
@@ -1125,9 +1147,14 @@ ipcMain.handle('meta:fetchCoverArt', async (_event, gameFolder, platform, rawTit
           const matchedTitle = titleFromNoIntroFilename(match) || displayTitle;
           await ensureDir(gameDir);
           await fsp.writeFile(coverPath, buf);
+          const existingMeta = await readExistingMetaJson(metaPath);
           await fsp.writeFile(
             metaPath,
-            JSON.stringify({ displayTitle: matchedTitle, source: match, fetchedAt: new Date().toISOString() }, null, 2)
+            JSON.stringify(
+              { ...existingMeta, displayTitle: matchedTitle, source: match, fetchedAt: new Date().toISOString() },
+              null,
+              2
+            )
           );
           return { displayTitle: matchedTitle, coverBytes: Array.from(buf), cached: false };
         }

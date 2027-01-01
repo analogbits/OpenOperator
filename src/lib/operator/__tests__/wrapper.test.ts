@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { PROTOCOL_VERSION, crc32 } from '../protocol.ts';
+import { PROTOCOL_VERSION, Platform, crc32, mergeCartridgeSignatures } from '../protocol.ts';
 import { OpenOperatorClient, OpenOperatorError, stripRtcFooter } from '../OpenOperatorClient.ts';
 import { MockOperator } from '../mockOperator.ts';
 
@@ -319,4 +319,40 @@ test('rapid consecutive readRtc() calls share a single warm session without powe
   await client.closeWarmSession('test complete');
   assert.equal(sessionEnds, 1, 'closeWarmSession must close hardware session cleanly once');
   assert.equal(client.hasWarmSession(), false);
+});
+
+test('promotes in-session flashcart flags discovered during powered sessionBegin() without CART_MISMATCH', async () => {
+  const mock = new MockOperator('pokemon-crystal');
+  const origCartStatus = mock.cartStatus.bind(mock);
+  const origSessionBegin = mock.sessionBegin.bind(mock);
+
+  // Outside session: passive unpowered cartStatus reports typeByte = 0x20 (flashcart: false)
+  mock.cartStatus = async () => {
+    const c = await origCartStatus();
+    return { ...c, typeByte: Platform.GB, flashcart: false };
+  };
+  // Inside powered 5V session: sessionBegin reports typeByte = 0x21 (flashcart: true)
+  mock.sessionBegin = async () => {
+    const c = await origSessionBegin();
+    return { ...c, typeByte: Platform.GB | 0x01, flashcart: true };
+  };
+
+  const client = await OpenOperatorClient.fromOperator(mock, 'Test', undefined, {
+    sessionLeaseMs: 5000,
+  });
+  const preStatus = await client.inspectCartridge(false);
+  assert.equal(preStatus.flashcart, false);
+
+  const header = await client.readHeaderChunk(preStatus);
+  assert.equal(header.byteLength, 512);
+
+  const merged = mergeCartridgeSignatures(preStatus, client.getWarmSessionCart());
+  assert.equal(merged.flashcart, true);
+  assert.equal(merged.typeByte, Platform.GB | 0x01);
+
+  // Subsequent inspectCartridge while warm preserves the promoted flashcart flag
+  const warmInspect = await client.inspectCartridge(false);
+  assert.equal(warmInspect.flashcart, true);
+
+  await client.closeWarmSession('done');
 });

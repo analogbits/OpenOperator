@@ -193,22 +193,28 @@ export function evaluateAuthenticity(
   info: ParsedCartridgeInfo,
   headerCheckValid: boolean | null
 ): DiagnosticCheck {
-  if (cart.flashcart) {
+  if (cart.flashcart || info.flashcart) {
+    const fromProfile = !cart.flashcart && info.hardwareMode === 'rewritable-flashcart';
     return {
       id: 'authenticity',
       title: 'Authenticity (OEM vs Repro)',
       status: 'warn',
-      summary: 'Flashcart detected',
-      detail: 'GB Operator firmware flagged this cartridge as a programmable flashcart.',
+      summary: fromProfile ? 'Rewritable flashcart (board profile)' : 'Flashcart detected',
+      detail: fromProfile
+        ? 'Classified as an unofficial rewritable flashcart (e.g. BennVenn MBC3000 whose CPLD emulates OEM MBC3 on passive SDK reads).'
+        : 'GB Operator firmware flagged this cartridge as a programmable flashcart.',
     };
   }
-  if (cart.counterfeit) {
+  if (cart.counterfeit || info.counterfeit) {
+    const fromProfile = !cart.counterfeit && info.hardwareMode === 'unofficial-repro';
     return {
       id: 'authenticity',
       title: 'Authenticity (OEM vs Repro)',
       status: 'warn',
-      summary: 'Reproduction / bootleg flagged',
-      detail: 'GB Operator hardware signature indicates this is likely a repro or unofficial cartridge.',
+      summary: fromProfile ? 'Unofficial reproduction (board profile)' : 'Reproduction / bootleg flagged',
+      detail: fromProfile
+        ? 'Classified as an unofficial non-rewritable reproduction cartridge.'
+        : 'GB Operator hardware signature indicates this is likely a repro or unofficial cartridge.',
     };
   }
   if (!cart.headerValid || headerCheckValid === false) {

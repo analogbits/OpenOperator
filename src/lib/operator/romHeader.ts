@@ -3,6 +3,12 @@ import type { Cartridge } from './protocol.ts';
 
 export type PlatformLabel = 'GB' | 'GBC' | 'GBA' | 'SNES' | 'N64' | 'Empty' | 'Unknown';
 
+export type CartridgeHardwareMode =
+  | 'auto'
+  | 'rewritable-flashcart'
+  | 'unofficial-repro'
+  | 'official-readonly';
+
 export interface ParsedCartridgeInfo {
   platform: PlatformLabel;
   rawPlatform: Platform;
@@ -19,6 +25,9 @@ export interface ParsedCartridgeInfo {
   checksumValid: boolean;
   flashcart: boolean;
   counterfeit: boolean;
+  detectedFlashcart?: boolean;
+  detectedCounterfeit?: boolean;
+  hardwareMode?: CartridgeHardwareMode;
   hasRtc: boolean;
   hasBattery: boolean;
   cartridgeTypeByte?: number;
@@ -32,12 +41,89 @@ export interface ParsedCartridgeInfo {
   safeFolderName: string;
 }
 
+export function isValidHardwareMode(value: unknown): value is CartridgeHardwareMode {
+  return (
+    value === 'auto' ||
+    value === 'rewritable-flashcart' ||
+    value === 'unofficial-repro' ||
+    value === 'official-readonly'
+  );
+}
+
+/**
+ * Apply an explicit per-cartridge hardware classification override (e.g. for stealth flashcarts
+ * like BennVenn MBC3000 whose CPLD impersonates an OEM Nintendo MBC3 over passive `@epilogue/opsdk`
+ * reads) while preserving the underlying auto-detected flags so switching back to `'auto'` is lossless.
+ */
+export function applyCartridgeHardwareMode(
+  info: ParsedCartridgeInfo,
+  mode?: CartridgeHardwareMode | null
+): ParsedCartridgeInfo {
+  const normalized: CartridgeHardwareMode = isValidHardwareMode(mode) ? mode : 'auto';
+  const baseFlash = info.detectedFlashcart ?? info.flashcart;
+  const baseCounterfeit = info.detectedCounterfeit ?? info.counterfeit;
+
+  if (normalized === 'rewritable-flashcart') {
+    return {
+      ...info,
+      detectedFlashcart: baseFlash,
+      detectedCounterfeit: baseCounterfeit,
+      flashcart: true,
+      counterfeit: false,
+      hardwareMode: 'rewritable-flashcart',
+    };
+  }
+
+  if (normalized === 'unofficial-repro') {
+    return {
+      ...info,
+      detectedFlashcart: baseFlash,
+      detectedCounterfeit: baseCounterfeit,
+      flashcart: false,
+      counterfeit: true,
+      hardwareMode: 'unofficial-repro',
+    };
+  }
+
+  if (normalized === 'official-readonly') {
+    return {
+      ...info,
+      detectedFlashcart: baseFlash,
+      detectedCounterfeit: baseCounterfeit,
+      flashcart: false,
+      counterfeit: false,
+      hardwareMode: 'official-readonly',
+    };
+  }
+
+  return {
+    ...info,
+    detectedFlashcart: baseFlash,
+    detectedCounterfeit: baseCounterfeit,
+    flashcart: baseFlash,
+    counterfeit: baseCounterfeit,
+    hardwareMode: 'auto',
+  };
+}
+
 /**
  * Known official retail No-Intro CRC-32s for high-collision game codes.
  * Used to avoid falsely attaching stock retail box art/titles to ROM hacks
  * sharing an official header title/game code (e.g., Clear Crystal on PM_CRYSTAL [BYTE]).
  */
 export const KNOWN_RETAIL_CRCS: Record<string, ReadonlySet<string>> = {
+  AAXE: new Set([
+    '8AD48636', // Pokemon - Silver Version (USA, Europe) (SGB Enhanced) (GB Compatible)
+  ]),
+  AAXP: new Set([
+    '8AD48636',
+  ]),
+  AAUE: new Set([
+    '6BDE3C3E', // Pokemon - Gold Version (USA, Europe) (SGB Enhanced) (GB Compatible)
+  ]),
+  AAUP: new Set([
+    '6BDE3C3E',
+  ]),
   BYTE: new Set([
     '3358E30A', // Pokemon - Crystal Version (USA, Europe) (Rev 1) / SD dump
     'EE6F5188', // Pokemon - Crystal Version (USA, Europe)
@@ -376,6 +462,9 @@ export function parseCartridgeInfo(cart: Cartridge, romHeader?: Uint8Array): Par
     checksumValid: cart.checksumValid,
     flashcart: cart.flashcart,
     counterfeit: cart.counterfeit,
+    detectedFlashcart: cart.flashcart,
+    detectedCounterfeit: cart.counterfeit,
+    hardwareMode: 'auto',
     hasRtc,
     hasBattery,
     cartridgeTypeByte,

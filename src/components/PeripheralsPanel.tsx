@@ -86,7 +86,9 @@ export function PeripheralsPanel({
   const [previousRtcBackup, setPreviousRtcBackup] = useState<Uint8Array | null>(null);
   const [customDateTime, setCustomDateTime] = useState<string>(() => toLocalDateTimeInput(new Date()));
   const [rtcStatusMsg, setRtcStatusMsg] = useState<{ kind: 'ok' | 'warn'; text: string } | null>(null);
-  const [allowFlashcartRtc, setAllowFlashcartRtc] = useState(false);
+  const [allowFlashcartRtc, setAllowFlashcartRtc] = useState(() =>
+    Boolean(info?.hardwareMode === 'rewritable-flashcart')
+  );
   const [gen2Info, setGen2Info] = useState<Gen2ClockInfo | null>(null);
   const [copiedPw, setCopiedPw] = useState(false);
 
@@ -145,11 +147,11 @@ export function PeripheralsPanel({
     setRtcBytes(null);
     setPreviousRtcBackup(null);
     setRtcStatusMsg(null);
-    setAllowFlashcartRtc(false);
+    setAllowFlashcartRtc(Boolean(info?.hardwareMode === 'rewritable-flashcart'));
     setGen2Info(null);
     setCopiedPw(false);
     setSensor(null);
-  }, [info?.safeFolderName]);
+  }, [info?.safeFolderName, info?.hardwareMode]);
 
   useEffect(() => {
     if (!liveWatch || !canRtcRead) return;

@@ -1,11 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyCartridgeHardwareMode,
   isKnownRetailCrc,
   isSerialDisconnectedError,
   parseCartridgeInfo,
   verifyCachedRomMatch,
 } from '../romHeader.ts';
+import { classifyCartridgeStatus } from '../cartridgeStatus.ts';
+import { evaluateAuthenticity } from '../diagnostics.ts';
 import { Platform } from '../protocol.ts';
 import type { Cartridge } from '../protocol.ts';
 
@@ -47,11 +50,51 @@ describe('ROM-hack detection, cache verification, and disconnect guards', () => 
     assert.equal(retailInfo.isCustomOrHack, false);
   });
 
-  it('matches known retail Crystal CRCs and rejects corrupt/hack CRCs', () => {
+  it('matches known retail Gen 2 CRCs (Silver/Gold/Crystal) and rejects hack/unknown CRCs', () => {
     assert.equal(isKnownRetailCrc('BYTE', '3358E30A'), true);
     assert.equal(isKnownRetailCrc('byte', 'ee6f5188'), true);
     assert.equal(isKnownRetailCrc('BYTE', 'C48FCBF1'), false);
-    assert.equal(isKnownRetailCrc('AAXE', '8AD48636'), false);
+    assert.equal(isKnownRetailCrc('AAXE', '8AD48636'), true);
+    assert.equal(isKnownRetailCrc('AAXE', 'DEADBEEF'), false);
+    assert.equal(isKnownRetailCrc('ZZZ9', '8AD48636'), false);
+  });
+
+  it('classifies stealth rewritable flashcarts (e.g. BennVenn MBC3000 with retail Silver) as Unofficial / Rewritable', () => {
+    const hdr = new Uint8Array(0x150);
+    hdr.set(Buffer.from('POKEMON_SLVAAXE'), 0x134);
+    hdr[0x143] = 0x80;
+    hdr[0x147] = 0x10; // MBC3+TIMER+RAM+BATTERY
+    hdr[0x148] = 0x06;
+    hdr[0x149] = 0x03;
+
+    const cart = makeCart({ flashcart: false, counterfeit: false, checksumValid: true });
+    const base = parseCartridgeInfo(cart, hdr);
+
+    // Default passive SDK detection -> Official / Read-only
+    const autoPill = classifyCartridgeStatus(base);
+    assert.equal(autoPill.authenticityLabel, 'Official cartridge');
+    assert.equal(autoPill.writabilityLabel, 'Read-only cartridge');
+
+    // Rewritable flashcart board classification -> Unofficial (amber) / Rewritable (green), retail ROM preserved
+    const rewritable = applyCartridgeHardwareMode(base, 'rewritable-flashcart');
+    assert.equal(rewritable.flashcart, true);
+    assert.equal(rewritable.counterfeit, false);
+    assert.equal(rewritable.isCustomOrHack, false);
+    const rewritablePill = classifyCartridgeStatus(rewritable);
+    assert.equal(rewritablePill.authenticityLabel, 'Unofficial cartridge');
+    assert.equal(rewritablePill.authenticityTone, 'amber');
+    assert.equal(rewritablePill.writabilityLabel, 'Rewritable cartridge');
+    assert.equal(rewritablePill.writabilityTone, 'green');
+
+    // Diagnostics authenticity check reflects board profile
+    const authDiag = evaluateAuthenticity(cart, rewritable, true);
+    assert.equal(authDiag.status, 'warn');
+    assert.match(authDiag.summary, /Rewritable flashcart/i);
+
+    // Switching back to auto restores original passive detection losslessly
+    const restored = applyCartridgeHardwareMode(rewritable, 'auto');
+    assert.equal(restored.flashcart, false);
+    assert.equal(classifyCartridgeStatus(restored).authenticityLabel, 'Official cartridge');
   });
 
   it('rejects corrupt cached GB/GBC ROM header bytes (e.g., 0xC9 / 0xE8)', () => {

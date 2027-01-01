@@ -12,12 +12,14 @@ export type {
   SaveDumpResult,
 } from './OpenOperatorClient';
 export {
+  applyCartridgeHardwareMode,
   formatBytes,
   formatCrc32,
+  isValidHardwareMode,
   parseCartridgeInfo,
   sanitizeFileName,
 } from './romHeader';
-export type { ParsedCartridgeInfo, PlatformLabel } from './romHeader';
+export type { CartridgeHardwareMode, ParsedCartridgeInfo, PlatformLabel } from './romHeader';
 export {
   listVaultBackups,
   storeVersionedBackup,

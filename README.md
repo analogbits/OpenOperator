@@ -8,7 +8,7 @@ An open-source, **offline-first** replacement for Epilogue Playback built on the
   - **Embedded mGBA (WebAssembly)** powered by COOP/COEP via `coi-serviceworker.js`
   - **Local ROMs & Simulate Mode** work offline in any modern browser (including Safari, Firefox, and iPhone/iPad)
 - **Full User Guide:** See [HELP.md](HELP.md) (also built right into the app's **Help** tab).
-- **Desktop Apps (macOS / Windows / Linux):** **[Download Latest Release (`v0.4.6`)](https://github.com/analogbits/OpenOperator/releases/latest)**
+- **Desktop Apps (macOS / Windows / Linux):** **[Download Latest Release (`v0.4.7`)](https://github.com/analogbits/OpenOperator/releases/latest)**
   - Built & published automatically by GitHub Actions across all three platforms:
     - **macOS (`arm64`):** `.dmg`, `.zip`
     - **Windows (`x64`):** `.exe` installer (`nsis`), portable `.exe`
@@ -39,6 +39,7 @@ An open-source, **offline-first** replacement for Epilogue Playback built on the
 - **Automatic Pokémon Gold / Silver / Crystal (EN) Pokégear Sync:** Automatically patches `wStartDay/Hour/Minute/Second` (`0x2044..0x2047`) and recomputes the 16-bit primary checksum (`0x2D69` for GS, `0x2D0D` for Crystal) so Pokégear matches your laptop clock immediately — **no manual `Down + Select + B` passcode step needed** *(password calculator remains available as a fallback)*.
 
 ### ROM-Hack & Flashcart Safety
+- **Authenticity & Rewritable Cartridge Status Pill:** Displays live **`● Official / Unofficial cartridge`** and **`● Read-only / Rewritable / Non-rewritable cartridge`** indicators across Inspector, Top Bar, and Flasher — promoting powered in-session `sessionBegin()` hardware flags and offering a 1-click **Cartridge Hardware Type** selector (persisted in `meta.json` & `localStorage`) for stealth flashcarts like **BennVenn MBC3000** whose CPLD emulates OEM Nintendo MBC3 on passive `@epilogue/opsdk` reads.
 - **Cache verification:** Compares cached ROM size, GB/GBC `0x148`/`0x149` header bytes, and live 512 B header bytes before launching cached dumps.
 - **Manual cache controls:** **`Force Re-dump`** (bypass cache) and **`Clear Cache`** buttons right in Inspector / mGBA Player.
 - **ROM-hack identification:** Flags unofficial/rewritable carts with a **`Custom / Hack`** badge and skips retail box art/titles unless CRC-32 matches a known retail dump.
