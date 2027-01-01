@@ -51,6 +51,7 @@ import {
   evaluateAuthenticity,
   evaluateBatteryOnlyHealth,
   evaluateRtcHealth,
+  evaluateRtcTwoPhaseHealth,
   formatCrcLine,
   getBatteryKind,
   summarizeCheckStatus,
@@ -1190,24 +1191,60 @@ export default function App() {
     }
   };
 
-  const handleReadRtc = useCallback(async (): Promise<Uint8Array | null> => {
+  const handleReadRtc = useCallback(async (silent = false): Promise<Uint8Array | null> => {
+    const client = clientRef.current;
+    if (!client || !cart) return null;
+    if (!silent) {
+      setErrorBanner(null);
+      setBusy(true);
+    }
+    try {
+      const raw = await client.readRtc(cart);
+      if (!silent) {
+        addLocalLog('success', 'Read 64-byte RTC register block');
+      }
+      return raw;
+    } catch (err) {
+      if (isSerialDisconnectedError(err)) {
+        handleUnexpectedDisconnect(err instanceof Error ? err.message : String(err));
+        return null;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!silent) {
+        setErrorBanner(msg);
+        addLocalLog('error', 'RTC read failed', msg);
+      }
+      return null;
+    } finally {
+      if (!silent) {
+        setBusy(false);
+      }
+    }
+  }, [cart, addLocalLog, handleUnexpectedDisconnect]);
+
+  const handleBenchmarkRtc = useCallback(async () => {
     const client = clientRef.current;
     if (!client || !cart) return null;
     setErrorBanner(null);
     setBusy(true);
     try {
-      const raw = await client.readRtc(cart);
-      addLocalLog('success', 'Read 64-byte RTC register block');
-      return raw;
+      addLocalLog('info', 'Running 2-phase RTC benchmark (4s USB-powered crystal test + 4s unpowered battery test)…');
+      const res = await client.benchmarkRtc(cart, 4000);
+      addLocalLog('success', 'Completed 2-phase RTC crystal & battery benchmark');
+      return res;
     } catch (err) {
+      if (isSerialDisconnectedError(err)) {
+        handleUnexpectedDisconnect(err instanceof Error ? err.message : String(err));
+        return null;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       setErrorBanner(msg);
-      addLocalLog('error', 'RTC read failed', msg);
+      addLocalLog('error', 'RTC benchmark failed', msg);
       return null;
     } finally {
       setBusy(false);
     }
-  }, [cart, addLocalLog]);
+  }, [cart, addLocalLog, handleUnexpectedDisconnect]);
 
   const handleWriteRtc = useCallback(
     async (
@@ -1245,6 +1282,7 @@ export default function App() {
                 ? 'crystal'
                 : null
             : null;
+        let finalVerifiedRtc = verified;
         if (gen2Variant && latestSaveBytes && options?.targetDate) {
           const fmt = detectRtcFormat(cartInfo.platform, cartInfo.hasRtc);
           const dec = decodeRtc(verified, fmt);
@@ -1258,20 +1296,28 @@ export default function App() {
             if (patched) {
               const infoCheck = parseGen2ClockInfo(patched.bytes, gen2Variant);
               if (infoCheck?.checksumValid) {
+                // CRITICAL: keep preserveHardwareRtc = true so if writeSave() stalls or halts
+                // the MBC3 RTC registers during the ~3s SRAM write, safeWriteSave immediately
+                // restores (rtcBefore + elapsedSec) with HALT=0!
                 const wr = await client.safeWriteSave({
                   expectedCart: cart,
                   data: patched.bytes,
                   verifyAfterWrite: settings.verifySaveWrite,
-                  preserveHardwareRtc: false,
+                  preserveHardwareRtc: true,
+                  alignClockToDevice: false,
                   onBeforeWriteBackup: async (prevBytes, _sessionCart, prevCrc) => {
                     await persistBackup(cartInfo.safeFolderName, 'pre-write', prevBytes, prevCrc);
                   },
                 });
+                if (wr.liveRtcRaw) {
+                  finalVerifiedRtc = wr.liveRtcRaw;
+                  await persistRtcSidecar(cartInfo.safeFolderName, wr.liveRtcRaw);
+                }
                 if (desktopBridge) {
                   await desktopBridge.vaultWriteFile(
                     cartInfo.safeFolderName,
                     `${cartInfo.safeFolderName}.local.sav`,
-                    Array.from(patched.bytes)
+                    Array.from(wr.writtenSaveBytes)
                   );
                 }
                 setLastSaveCrc({
@@ -1293,8 +1339,8 @@ export default function App() {
           }
         }
 
-        addLocalLog('success', 'Synced hardware RTC to system time and verified inside same session');
-        return verified;
+        addLocalLog('success', 'Synced hardware RTC to system time and verified post-write');
+        return finalVerifiedRtc;
       } catch (err) {
         if (isSerialDisconnectedError(err)) {
           handleUnexpectedDisconnect(err instanceof Error ? err.message : String(err));
@@ -1580,17 +1626,17 @@ export default function App() {
         });
       }
 
-      // 7. Battery / RTC Clock Health (read-only, single session)
+      // 7. Battery / RTC Clock Health (2-phase: USB-powered crystal speed + unpowered coin-cell battery retention)
       const batteryKind = getBatteryKind(activeInfo);
       if (batteryKind === 'rtc-battery' && capabilities?.canReadRtc) {
         push({
           id: 'rtc',
           title: 'Battery / RTC Clock Health',
           status: 'running',
-          summary: 'Checking if RTC clock advances over 1.5s…',
+          summary: 'Testing crystal speed (3s USB ON) & coin-cell battery retention (3s USB OFF)…',
         });
-        const { first, second } = await client.checkRtcTick(freshCart, 1500);
-        push(evaluateRtcHealth(activeInfo, first, second));
+        const bench = await client.benchmarkRtc(freshCart, 3000);
+        push(evaluateRtcTwoPhaseHealth(activeInfo, bench));
       } else if (batteryKind === 'battery-only') {
         push(evaluateBatteryOnlyHealth(activeInfo, saveCondition, saveCrcMismatch));
       } else {
@@ -1981,7 +2027,9 @@ export default function App() {
           info={cartInfo}
           capabilities={capabilities}
           busy={busy}
-          onReadRtc={handleReadRtc}
+          onReadRtc={() => handleReadRtc(false)}
+          onReadRtcSilent={() => handleReadRtc(true)}
+          onBenchmarkRtc={handleBenchmarkRtc}
           onWriteRtc={handleWriteRtc}
           onReadSaveBytes={handleReadSaveBytes}
           onPulseRumble={handlePulseRumble}

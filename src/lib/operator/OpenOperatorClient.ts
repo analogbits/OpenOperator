@@ -891,6 +891,61 @@ export class OpenOperatorClient {
   }
 
   /**
+   * Two-phase read-only hardware RTC benchmark:
+   *   1. Powered phase (`VCC ON` inside one session for `phaseMs`): measures 32.768 kHz crystal speed.
+   *   2. Unpowered phase (`VCC OFF` after `sessionEnd()` for `phaseMs`): measures CR2025/CR1616 coin-cell battery retention!
+   */
+  async benchmarkRtc(
+    expectedCart: Cartridge,
+    phaseMs = 4000
+  ): Promise<{
+    startRaw: Uint8Array;
+    poweredEndRaw: Uint8Array;
+    poweredWallMs: number;
+    unpoweredEndRaw: Uint8Array;
+    unpoweredWallMs: number;
+  }> {
+    this.assertCapabilities([Op.RTC_READ], 'RTC crystal & battery benchmark');
+    let poweredWallMs = 0;
+    let unpoweredStartMs = 0;
+    const { startRaw, poweredEndRaw } = await this.withSession(
+      'RTC powered crystal benchmark',
+      async (cart) => {
+        const s0 = await this.op.readRtc(cart);
+        const t0 = Date.now();
+        await new Promise((resolve) => setTimeout(resolve, phaseMs));
+        const s1 = await this.op.readRtc(cart);
+        poweredWallMs = Date.now() - t0;
+        unpoweredStartMs = Date.now();
+        return { startRaw: s0, poweredEndRaw: s1 };
+      },
+      expectedCart
+    );
+
+    // Wait with session CLOSED (5V VCC OFF -> cartridge runs strictly on internal CR2025/CR1616 coin cell!)
+    await new Promise((resolve) => setTimeout(resolve, phaseMs));
+
+    let unpoweredWallMs = 0;
+    const unpoweredEndRaw = await this.withSession(
+      'RTC unpowered battery benchmark',
+      async (cart) => {
+        const s2 = await this.op.readRtc(cart);
+        unpoweredWallMs = Date.now() - unpoweredStartMs;
+        return s2;
+      },
+      expectedCart
+    );
+
+    return {
+      startRaw,
+      poweredEndRaw,
+      poweredWallMs,
+      unpoweredEndRaw,
+      unpoweredWallMs,
+    };
+  }
+
+  /**
    * Write cartridge RTC and immediately read back inside the SAME session
    * (zero power-cycle between write and verify). NEVER auto-retried.
    * Blocks reproductions explicitly, and blocks flashcarts unless `allowFlashcart` is true

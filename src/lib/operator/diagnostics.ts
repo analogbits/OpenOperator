@@ -1,7 +1,7 @@
 import type { Cartridge } from './protocol.ts';
 import type { ParsedCartridgeInfo } from './romHeader.ts';
 import { formatBytes, formatCrc32 } from './romHeader.ts';
-import { decodeRtc, detectRtcFormat } from './rtc.ts';
+import { decodeRtc, detectRtcFormat, evaluateRtcBenchmark } from './rtc.ts';
 
 export type CheckStatus = 'pass' | 'warn' | 'fail' | 'skip' | 'running';
 
@@ -274,6 +274,54 @@ export function evaluateRtcHealth(
     status: ticked ? 'pass' : 'warn',
     summary: ticked ? `RTC healthy & ticking (${dec2.summary})` : `RTC read OK, did not tick (${dec2.summary})`,
     detail: `Read 1: ${dec1.summary} → Read 2: ${dec2.summary}.`,
+  };
+}
+
+export function evaluateRtcTwoPhaseHealth(
+  info: ParsedCartridgeInfo,
+  bench: {
+    startRaw: Uint8Array;
+    poweredEndRaw: Uint8Array;
+    poweredWallMs: number;
+    unpoweredEndRaw: Uint8Array;
+    unpoweredWallMs: number;
+  }
+): DiagnosticCheck {
+  const format = detectRtcFormat(info.platform, info.hasRtc);
+  const batteryType = info.platform === 'GBA' ? 'CR1616' : 'CR2025';
+  const res = evaluateRtcBenchmark({
+    format,
+    batteryType,
+    ...bench,
+  });
+  const decEnd = decodeRtc(bench.unpoweredEndRaw, format);
+
+  if (res.verdict === 'unknown') {
+    return {
+      id: 'rtc',
+      title: 'Battery / RTC Clock Health',
+      status: 'skip',
+      summary: 'No recognized RTC chip',
+      detail: res.explanation,
+    };
+  }
+
+  if (res.verdict === 'healthy') {
+    return {
+      id: 'rtc',
+      title: 'Battery / RTC Clock Health',
+      status: 'pass',
+      summary: `${res.headline} · ${decEnd.summary}`,
+      detail: res.explanation,
+    };
+  }
+
+  return {
+    id: 'rtc',
+    title: 'Battery / RTC Clock Health',
+    status: res.verdict === 'halted' ? 'fail' : 'warn',
+    summary: res.headline,
+    detail: res.explanation,
   };
 }
 

@@ -1,15 +1,25 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   CheckCircle2,
   Clock,
   Compass,
+  Play,
   RefreshCw,
   RotateCcw,
+  Square,
   Vibrate,
 } from 'lucide-react';
 import type { SensorReading } from '../lib/operator/protocol';
-import { decodeRtc, detectRtcFormat, encodeRtcFromDate } from '../lib/operator/rtc';
+import {
+  decodeRtc,
+  detectRtcFormat,
+  encodeRtcFromDate,
+  evaluateRtcBenchmark,
+  rtcDeltaSeconds,
+} from '../lib/operator/rtc';
+import type { RtcBenchmarkVerdict } from '../lib/operator/rtc';
 import { parseGen2ClockInfo } from '../lib/operator/gen2Clock';
 import type { Gen2ClockInfo } from '../lib/operator/gen2Clock';
 import type { CapabilitySummary, ParsedCartridgeInfo } from '../lib/operator';
@@ -19,6 +29,14 @@ interface PeripheralsPanelProps {
   capabilities: CapabilitySummary | null;
   busy: boolean;
   onReadRtc: () => Promise<Uint8Array | null>;
+  onReadRtcSilent?: () => Promise<Uint8Array | null>;
+  onBenchmarkRtc?: () => Promise<{
+    startRaw: Uint8Array;
+    poweredEndRaw: Uint8Array;
+    poweredWallMs: number;
+    unpoweredEndRaw: Uint8Array;
+    unpoweredWallMs: number;
+  } | null>;
   onWriteRtc: (
     raw: Uint8Array,
     options?: { allowFlashcart?: boolean; targetDate?: Date }
@@ -57,6 +75,8 @@ export function PeripheralsPanel({
   capabilities,
   busy,
   onReadRtc,
+  onReadRtcSilent,
+  onBenchmarkRtc,
   onWriteRtc,
   onReadSaveBytes,
   onPulseRumble,
@@ -73,6 +93,16 @@ export function PeripheralsPanel({
   const [rumbleMs, setRumbleMs] = useState<250 | 500 | 1000>(500);
   const [sensor, setSensor] = useState<SensorReading | null>(null);
   const [polling, setPolling] = useState(false);
+
+  const [liveWatch, setLiveWatch] = useState(false);
+  const [liveRateInfo, setLiveRateInfo] = useState<{
+    measuredRate: number | null;
+    elapsedWallS: number;
+    elapsedCartS: number;
+    systemTimeStr: string;
+  } | null>(null);
+  const [benchmarkVerdict, setBenchmarkVerdict] = useState<RtcBenchmarkVerdict | null>(null);
+  const watchBaselineRef = useRef<{ wallMs: number; raw: Uint8Array } | null>(null);
 
   const rtcFormat = detectRtcFormat(info?.platform ?? 'Unknown', Boolean(info?.hasRtc));
   const decodedRtc = rtcBytes ? decodeRtc(rtcBytes, rtcFormat) : null;
@@ -108,6 +138,10 @@ export function PeripheralsPanel({
 
   useEffect(() => {
     setPolling(false);
+    setLiveWatch(false);
+    setLiveRateInfo(null);
+    setBenchmarkVerdict(null);
+    watchBaselineRef.current = null;
     setRtcBytes(null);
     setPreviousRtcBackup(null);
     setRtcStatusMsg(null);
@@ -116,6 +150,82 @@ export function PeripheralsPanel({
     setCopiedPw(false);
     setSensor(null);
   }, [info?.safeFolderName]);
+
+  useEffect(() => {
+    if (!liveWatch || !canRtcRead) return;
+    let cancelled = false;
+    let inFlight = false;
+    const readFn = onReadRtcSilent ?? onReadRtc;
+
+    const tick = async () => {
+      if (cancelled || inFlight || busy) return;
+      inFlight = true;
+      try {
+        const raw = await readFn();
+        if (cancelled) return;
+        if (!raw) {
+          setLiveWatch(false);
+          return;
+        }
+        const nowMs = Date.now();
+        setRtcBytes(raw);
+        if (!watchBaselineRef.current) {
+          watchBaselineRef.current = { wallMs: nowMs, raw };
+          setLiveRateInfo({
+            measuredRate: null,
+            elapsedWallS: 0,
+            elapsedCartS: 0,
+            systemTimeStr: new Date(nowMs).toLocaleTimeString(),
+          });
+        } else {
+          const base = watchBaselineRef.current;
+          const wallS = (nowMs - base.wallMs) / 1000;
+          const dBase = decodeRtc(base.raw, rtcFormat);
+          const dCur = decodeRtc(raw, rtcFormat);
+          const cartS = rtcDeltaSeconds(dBase, dCur) ?? 0;
+          setLiveRateInfo({
+            measuredRate: wallS >= 2.5 ? Math.max(0, cartS / wallS) : null,
+            elapsedWallS: wallS,
+            elapsedCartS: cartS,
+            systemTimeStr: new Date(nowMs).toLocaleTimeString(),
+          });
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    void tick();
+    const id = setInterval(() => {
+      void tick();
+    }, 1500);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [liveWatch, canRtcRead, onReadRtcSilent, onReadRtc, busy, rtcFormat]);
+
+  const handleRunBenchmark = async () => {
+    if (!onBenchmarkRtc) return;
+    setLiveWatch(false);
+    setRtcStatusMsg({
+      kind: 'ok',
+      text: 'Testing crystal speed (4s USB power ON) then CR2025 battery retention (4s USB power OFF)…',
+    });
+    const res = await onBenchmarkRtc();
+    if (!res) return;
+    setRtcBytes(res.unpoweredEndRaw);
+    const verdict = evaluateRtcBenchmark({
+      format: rtcFormat,
+      batteryType,
+      ...res,
+    });
+    setBenchmarkVerdict(verdict);
+    setRtcStatusMsg({
+      kind: verdict.verdict === 'healthy' ? 'ok' : 'warn',
+      text: verdict.headline,
+    });
+  };
 
   const handleComputeGen2Password = async () => {
     if (!onReadSaveBytes) return;
@@ -247,6 +357,32 @@ export function PeripheralsPanel({
               <RefreshCw size={14} />
               1. Read RTC
             </button>
+            <button
+              type="button"
+              className={liveWatch ? 'primary' : undefined}
+              onClick={() => {
+                const next = !liveWatch;
+                watchBaselineRef.current = null;
+                setLiveRateInfo(null);
+                setLiveWatch(next);
+              }}
+              disabled={busy || !canRtcRead}
+              title="Continuously poll cartridge RTC every 1.5s and compare its live tick speed against your computer clock"
+            >
+              {liveWatch ? <Square size={13} /> : <Play size={13} />}
+              {liveWatch ? 'Stop Live Watch' : 'Live Watch'}
+            </button>
+            {onBenchmarkRtc && (
+              <button
+                type="button"
+                onClick={() => void handleRunBenchmark()}
+                disabled={busy || !canRtcRead}
+                title="Run an 8-second 2-phase hardware test: 4s with USB 5V ON (crystal test) + 4s with USB 5V OFF (coin-cell battery test)"
+              >
+                <Activity size={14} />
+                Test Speed &amp; Battery (8s)
+              </button>
+            )}
             {previousRtcBackup && (
               <button onClick={() => void handleRevertRtc()} disabled={busy || !canRtcWrite}>
                 <RotateCcw size={14} />
@@ -339,13 +475,60 @@ export function PeripheralsPanel({
           </div>
         )}
 
+        {benchmarkVerdict && (
+          <div
+            className={`banner ${benchmarkVerdict.verdict === 'healthy' ? 'ok' : 'warn'}`}
+            style={{ marginBottom: '0.85rem', flexDirection: 'column', alignItems: 'flex-start', gap: '0.45rem' }}
+          >
+            <div className="row" style={{ gap: '0.5rem' }}>
+              {benchmarkVerdict.verdict === 'healthy' ? (
+                <CheckCircle2 size={15} style={{ flexShrink: 0 }} />
+              ) : (
+                <AlertTriangle size={15} style={{ flexShrink: 0 }} />
+              )}
+              <strong>{benchmarkVerdict.headline}</strong>
+            </div>
+            <div className="mono" style={{ fontSize: '0.8rem', opacity: 0.92 }}>
+              Phase 1 (5V USB ON · Crystal): +{benchmarkVerdict.poweredCartSec}s /{' '}
+              {benchmarkVerdict.poweredWallSec.toFixed(1)}s ({benchmarkVerdict.poweredRate.toFixed(2)}×) ·{' '}
+              Phase 2 (USB OFF · {batteryType} Battery): +{benchmarkVerdict.unpoweredCartSec}s /{' '}
+              {benchmarkVerdict.unpoweredWallSec.toFixed(1)}s ({benchmarkVerdict.unpoweredRate.toFixed(2)}×)
+            </div>
+            <div style={{ fontSize: '0.83rem', lineHeight: 1.5 }}>{benchmarkVerdict.explanation}</div>
+          </div>
+        )}
+
         {decodedRtc && (
           <div className="grid-2" style={{ marginBottom: '0.85rem' }}>
             <div className="stat">
-              <div className="stat-label">Decoded Cartridge Clock ({decodedRtc.label})</div>
+              <div className="stat-label">
+                Decoded Cartridge Clock ({decodedRtc.label}){liveWatch ? ' · LIVE' : ''}
+              </div>
               <div className="stat-value mono" style={{ fontSize: '1.08rem' }}>
                 {decodedRtc.summary}
               </div>
+              {liveRateInfo && (
+                <div className="muted mono" style={{ fontSize: '0.76rem', marginTop: '0.3rem' }}>
+                  System: {liveRateInfo.systemTimeStr} · Cart +{liveRateInfo.elapsedCartS}s / Real{' '}
+                  {liveRateInfo.elapsedWallS.toFixed(1)}s
+                  {liveRateInfo.measuredRate !== null && (
+                    <>
+                      {' '}
+                      ·{' '}
+                      <strong
+                        style={{
+                          color:
+                            liveRateInfo.measuredRate < 0.75
+                              ? 'var(--warn, #fbbf24)'
+                              : 'var(--accent)',
+                        }}
+                      >
+                        {liveRateInfo.measuredRate.toFixed(2)}× speed
+                      </strong>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="stat">

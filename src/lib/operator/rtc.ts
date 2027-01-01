@@ -227,3 +227,159 @@ export function encodeRtcFromDate(
   out[6] = toBcd(sec);
   return out;
 }
+
+export function rtcTotalSeconds(dec: DecodedRtc): number | null {
+  if (!dec.valid) return null;
+  if (dec.format === 'mbc3') {
+    return ((dec.day * 24 + dec.hour) * 60 + dec.minute) * 60 + dec.second;
+  }
+  if (dec.format === 's3511a') {
+    const ms = new Date(
+      dec.year ?? 2000,
+      (dec.month ?? 1) - 1,
+      dec.day,
+      dec.hour,
+      dec.minute,
+      dec.second
+    ).getTime();
+    return Number.isNaN(ms) ? null : Math.floor(ms / 1000);
+  }
+  return null;
+}
+
+export function rtcDeltaSeconds(a: DecodedRtc, b: DecodedRtc): number | null {
+  const sa = rtcTotalSeconds(a);
+  const sb = rtcTotalSeconds(b);
+  if (sa === null || sb === null) return null;
+  let diff = sb - sa;
+  // Handle 512-day MBC3 counter rollover
+  const wrap = 512 * 86400;
+  if (a.format === 'mbc3' && diff < -wrap / 2) {
+    diff += wrap;
+  }
+  return diff;
+}
+
+export interface RtcBenchmarkVerdict {
+  verdict: 'healthy' | 'weak-battery' | 'slow-crystal' | 'halted' | 'unknown';
+  poweredCartSec: number;
+  poweredWallSec: number;
+  poweredRate: number;
+  unpoweredCartSec: number;
+  unpoweredWallSec: number;
+  unpoweredRate: number;
+  headline: string;
+  explanation: string;
+}
+
+/**
+ * Evaluates a two-phase RTC hardware benchmark:
+ *   Phase 1 (`VCC ON`): continuous powered USB session (tests the 32.768 kHz quartz crystal oscillator).
+ *   Phase 2 (`VCC OFF`): unpowered gap between `sessionEnd()` and `sessionBegin()` (tests the internal CR2025/CR1616 coin-cell battery).
+ */
+export function evaluateRtcBenchmark(params: {
+  format: RtcFormat;
+  batteryType?: string;
+  startRaw: Uint8Array;
+  poweredEndRaw: Uint8Array;
+  poweredWallMs: number;
+  unpoweredEndRaw: Uint8Array;
+  unpoweredWallMs: number;
+}): RtcBenchmarkVerdict {
+  const {
+    format,
+    batteryType = 'CR2025',
+    startRaw,
+    poweredEndRaw,
+    poweredWallMs,
+    unpoweredEndRaw,
+    unpoweredWallMs,
+  } = params;
+
+  const d0 = decodeRtc(startRaw, format);
+  const d1 = decodeRtc(poweredEndRaw, format);
+  const d2 = decodeRtc(unpoweredEndRaw, format);
+
+  const pSec = rtcDeltaSeconds(d0, d1);
+  const uSec = rtcDeltaSeconds(d1, d2);
+  const pWall = Math.max(0.5, poweredWallMs / 1000);
+  const uWall = Math.max(0.5, unpoweredWallMs / 1000);
+
+  if (format === 'unknown' || pSec === null || uSec === null) {
+    return {
+      verdict: 'unknown',
+      poweredCartSec: 0,
+      poweredWallSec: pWall,
+      poweredRate: 0,
+      unpoweredCartSec: 0,
+      unpoweredWallSec: uWall,
+      unpoweredRate: 0,
+      headline: 'Unrecognized RTC format',
+      explanation: 'Could not decode valid RTC registers on this cartridge.',
+    };
+  }
+
+  const pRate = Math.max(0, pSec / pWall);
+  const uRate = Math.max(0, uSec / uWall);
+
+  // Integer-second register quantization can differ by ±1s at window boundaries,
+  // so require > 1.35s shortfall (and rate < 0.68×) before flagging slow/lagging.
+  const poweredHealthy = !d1.halted && (pWall - pSec <= 1.35 || pRate >= 0.72);
+  const unpoweredHealthy = !d2.halted && (uWall - uSec <= 1.35 || uRate >= 0.72);
+
+  if (d1.halted || (pSec <= 0 && uSec <= 0)) {
+    return {
+      verdict: 'halted',
+      poweredCartSec: pSec,
+      poweredWallSec: pWall,
+      poweredRate: pRate,
+      unpoweredCartSec: uSec,
+      unpoweredWallSec: uWall,
+      unpoweredRate: uRate,
+      headline: d1.halted ? 'RTC Oscillator Halted (HALT bit set)' : 'RTC Clock Frozen (0.00×)',
+      explanation: d1.halted
+        ? 'The MBC3 HALT bit (bit 6 of DH) is set, pausing the clock. Click "Sync Hardware RTC to System Time" to clear HALT and restart the oscillator.'
+        : `The clock did not advance either while USB-powered (0s / ${pWall.toFixed(1)}s) or on ${batteryType} battery (0s / ${uWall.toFixed(1)}s). Check the 32.768 kHz crystal cylinder and ${batteryType} battery on the PCB.`,
+    };
+  }
+
+  if (poweredHealthy && !unpoweredHealthy) {
+    return {
+      verdict: 'weak-battery',
+      poweredCartSec: pSec,
+      poweredWallSec: pWall,
+      poweredRate: pRate,
+      unpoweredCartSec: uSec,
+      unpoweredWallSec: uWall,
+      unpoweredRate: uRate,
+      headline: `Weak / Low ${batteryType} Coin-Cell Battery (Freezes or Lags Unpowered)`,
+      explanation: `While powered by 5V USB, the crystal ticked normally (+${pSec}s in ${pWall.toFixed(1)}s = ${pRate.toFixed(2)}×), confirmimg the 32.768 kHz crystal is healthy. However, when USB power turned off, the clock only advanced +${uSec}s in ${uWall.toFixed(1)}s (${uRate.toFixed(2)}×). A tired ${batteryType} (~2.0–2.4V) can still retain your .sav SRAM while dropping too low to drive the MBC3 clock when unplugged — back up your save and replace the ${batteryType} battery soon!`,
+    };
+  }
+
+  if (!poweredHealthy) {
+    return {
+      verdict: 'slow-crystal',
+      poweredCartSec: pSec,
+      poweredWallSec: pWall,
+      poweredRate: pRate,
+      unpoweredCartSec: uSec,
+      unpoweredWallSec: uWall,
+      unpoweredRate: uRate,
+      headline: `Slow 32.768 kHz Quartz Crystal Oscillator (${pRate.toFixed(2)}× speed)`,
+      explanation: `Even under continuous 5V USB power, the cartridge's RTC only ticked +${pSec}s in ${pWall.toFixed(1)}s (${pRate.toFixed(2)}× real speed), and +${uSec}s in ${uWall.toFixed(1)}s (${uRate.toFixed(2)}×) on battery. An aging 32.768 kHz silver crystal cylinder on the cartridge PCB (or flux/oxidation on its legs / low ${batteryType} dragging VBAT) causes the physical hardware clock to run slow on both GB Operator and Analogue Pocket.`,
+    };
+  }
+
+  return {
+    verdict: 'healthy',
+    poweredCartSec: pSec,
+    poweredWallSec: pWall,
+    poweredRate: pRate,
+    unpoweredCartSec: uSec,
+    unpoweredWallSec: uWall,
+    unpoweredRate: uRate,
+    headline: `Crystal & ${batteryType} Battery Healthy (~1.00× Powered & Unpowered)`,
+    explanation: `Powered crystal ticked +${pSec}s in ${pWall.toFixed(1)}s (${pRate.toFixed(2)}×) and unpowered ${batteryType} battery ticked +${uSec}s in ${uWall.toFixed(1)}s (${uRate.toFixed(2)}×). Time continues ticking accurately while unplugged.`,
+  };
+}

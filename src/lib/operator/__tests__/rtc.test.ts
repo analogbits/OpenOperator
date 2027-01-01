@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { decodeRtc, detectRtcFormat, encodeRtcFromDate } from '../rtc.ts';
+import {
+  decodeRtc,
+  detectRtcFormat,
+  encodeRtcFromDate,
+  evaluateRtcBenchmark,
+} from '../rtc.ts';
 
 test('detectRtcFormat selects MBC3 for GBC, S-3511A for GBA, unknown otherwise', () => {
   assert.equal(detectRtcFormat('GBC', true), 'mbc3');
@@ -82,4 +87,57 @@ test('encodeRtcFromDate refuses unknown format or missing pre-read buffer', () =
   const prev = new Uint8Array(64);
   assert.throws(() => encodeRtcFromDate(new Date(), 'unknown', prev));
   assert.throws(() => encodeRtcFromDate(new Date(), 'mbc3', new Uint8Array(0)));
+});
+
+test('evaluateRtcBenchmark distinguishes healthy, weak CR2025 battery, and slow 32.768 kHz crystal', () => {
+  const mkMbc3 = (sec: number, halted = false) => {
+    const b = new Uint8Array(64);
+    b[0] = sec;
+    b[16] = halted ? 0x40 : 0x00;
+    return b;
+  };
+
+  // 1. Healthy: +4s in 4s powered, +4s in 4s unpowered
+  const healthy = evaluateRtcBenchmark({
+    format: 'mbc3',
+    startRaw: mkMbc3(10),
+    poweredEndRaw: mkMbc3(14),
+    poweredWallMs: 4000,
+    unpoweredEndRaw: mkMbc3(18),
+    unpoweredWallMs: 4000,
+  });
+  assert.equal(healthy.verdict, 'healthy');
+
+  // 2. Weak CR2025 battery: +4s in 4s powered, +0s in 4s unpowered (freezes when USB 5V cuts off)
+  const weakBat = evaluateRtcBenchmark({
+    format: 'mbc3',
+    startRaw: mkMbc3(10),
+    poweredEndRaw: mkMbc3(14),
+    poweredWallMs: 4000,
+    unpoweredEndRaw: mkMbc3(14),
+    unpoweredWallMs: 4000,
+  });
+  assert.equal(weakBat.verdict, 'weak-battery');
+
+  // 3. Slow crystal: only +1s in 4s even while 5V USB power is ON
+  const slowXtal = evaluateRtcBenchmark({
+    format: 'mbc3',
+    startRaw: mkMbc3(10),
+    poweredEndRaw: mkMbc3(11),
+    poweredWallMs: 4000,
+    unpoweredEndRaw: mkMbc3(12),
+    unpoweredWallMs: 4000,
+  });
+  assert.equal(slowXtal.verdict, 'slow-crystal');
+
+  // 4. Halted bit set
+  const halted = evaluateRtcBenchmark({
+    format: 'mbc3',
+    startRaw: mkMbc3(10, true),
+    poweredEndRaw: mkMbc3(10, true),
+    poweredWallMs: 4000,
+    unpoweredEndRaw: mkMbc3(10, true),
+    unpoweredWallMs: 4000,
+  });
+  assert.equal(halted.verdict, 'halted');
 });
