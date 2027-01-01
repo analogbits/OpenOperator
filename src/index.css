@@ -1258,3 +1258,72 @@ input[type='checkbox'] {
     align-items: flex-start;
   }
 }
+
+/* Playback-style Cartridge Authenticity & Rewritable Status Pill Bar */
+.cart-status-pill {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1.15rem;
+  padding: 0.46rem 0.9rem;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(15, 20, 28, 0.72);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: #f1f5f9;
+}
+
+.cart-status-pill.compact {
+  gap: 0.75rem;
+  padding: 0.24rem 0.65rem;
+  border-radius: 8px;
+  font-size: 0.73rem;
+}
+
+.cart-status-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.48rem;
+  white-space: nowrap;
+}
+
+.cart-status-pill.compact .cart-status-item {
+  gap: 0.38rem;
+}
+
+.cart-status-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  display: inline-block;
+}
+
+.cart-status-pill.compact .cart-status-dot {
+  width: 8px;
+  height: 8px;
+}
+
+.cart-status-dot.green {
+  background: #12e258;
+  box-shadow: 0 0 8px rgba(18, 226, 88, 0.55);
+}
+
+.cart-status-dot.amber {
+  background: #f5b81d;
+  box-shadow: 0 0 8px rgba(245, 184, 29, 0.5);
+}
+
+.cart-status-dot.red {
+  background: #ef4444;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.55);
+}
+
+.cart-status-dot.slate {
+  background: #94a3b8;
+  box-shadow: 0 0 6px rgba(148, 163, 184, 0.35);
+}

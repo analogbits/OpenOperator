@@ -1,5 +1,6 @@
 import { Cpu, ExternalLink, FolderOpen, PlugZap, ShieldCheck, Unplug, Usb } from 'lucide-react';
 import type { CapabilitySummary, MockPreset, ParsedCartridgeInfo } from '../lib/operator';
+import { CartridgeStatusPill } from './CartridgeStatusPill';
 
 interface ConnectionBarProps {
   isDesktop: boolean;
@@ -135,6 +136,7 @@ export function ConnectionBar({
                 disabled={busy}
               >
                 <option value="pokemon-crystal">Sim: Pokémon Crystal (GBC)</option>
+                <option value="flashcart-rewritable">Sim: Rewritable Flashcart (GBC)</option>
                 <option value="gba-emerald">Sim: Pokémon Emerald (GBA)</option>
                 <option value="pocket-camera">Sim: Pocket Camera (GB)</option>
               </select>
@@ -205,6 +207,7 @@ export function ConnectionBar({
               Sensor
             </span>
           )}
+          {cartInfo && <CartridgeStatusPill info={cartInfo} compact />}
           {cartInfo?.hasBattery && (
             <span className="badge ok" title="Cartridge has a coin-cell battery for save/RTC retention">
               Battery

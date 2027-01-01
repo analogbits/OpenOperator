@@ -2062,7 +2062,7 @@ export default function App() {
       )}
 
       {activeTab === 'flasher' && (
-        <FlasherPanel busy={busy} onLog={addLocalLog} />
+        <FlasherPanel info={cartInfo} busy={busy} onLog={addLocalLog} />
       )}
 
       {activeTab === 'help' && <HelpPanel />}

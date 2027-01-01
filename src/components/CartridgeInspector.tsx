@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { formatBytes, formatCrc32 } from '../lib/operator';
 import type { ParsedCartridgeInfo } from '../lib/operator';
+import { CartridgeStatusPill } from './CartridgeStatusPill';
 
 interface CartridgeInspectorProps {
   info: ParsedCartridgeInfo | null;
@@ -206,11 +207,14 @@ export function CartridgeInspector({
               >
                 {info.title}
               </div>
-              <div className="muted mono" style={{ marginBottom: '0.65rem', fontSize: '0.82rem' }}>
+              <div className="muted mono" style={{ marginBottom: '0.55rem', fontSize: '0.82rem' }}>
                 {info.platform}
                 {info.gameCode ? ` · ${info.gameCode}` : ''}
                 {info.makerCode ? ` · ${info.makerCode}` : ''}
                 {` · ${info.region}`}
+              </div>
+              <div style={{ marginBottom: '0.6rem' }}>
+                <CartridgeStatusPill info={info} />
               </div>
               <div className="row" style={{ gap: '0.4rem' }}>
                 <span className={`badge ${info.headerValid ? 'ok' : 'danger'}`}>

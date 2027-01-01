@@ -2,7 +2,11 @@ import { Device, Op, PROTOCOL_VERSION, Platform, crc32 } from './protocol.ts';
 import type { CameraSettings, Cartridge, DeviceInfo, SensorReading } from './protocol.ts';
 import type { OperatorLike } from './OpenOperatorClient';
 
-export type MockPreset = 'pokemon-crystal' | 'gba-emerald' | 'pocket-camera';
+export type MockPreset =
+  | 'pokemon-crystal'
+  | 'flashcart-rewritable'
+  | 'gba-emerald'
+  | 'pocket-camera';
 
 function makeCartridge(
   platform: Platform,
@@ -43,13 +47,13 @@ const GB_BOOT_LOGO = [
 function buildMockRom(preset: MockPreset, romSize: number): Uint8Array {
   const rom = new Uint8Array(romSize);
 
-  if (preset === 'pokemon-crystal' || preset === 'pocket-camera') {
+  if (preset === 'pokemon-crystal' || preset === 'flashcart-rewritable' || preset === 'pocket-camera') {
     // Entry point at 0x0100: NOP; JP 0x0150
     rom.set([0x00, 0xc3, 0x50, 0x01], 0x0100);
     rom.set(GB_BOOT_LOGO, 0x0104);
 
-    if (preset === 'pokemon-crystal') {
-      const title = 'PM_CRYSTAL';
+    if (preset === 'pokemon-crystal' || preset === 'flashcart-rewritable') {
+      const title = preset === 'flashcart-rewritable' ? 'CLEAR_CRYS' : 'PM_CRYSTAL';
       for (let i = 0; i < title.length; i++) rom[0x134 + i] = title.charCodeAt(i);
       const code = 'BYTE';
       for (let i = 0; i < 4; i++) rom[0x13f + i] = code.charCodeAt(i);
@@ -182,6 +186,12 @@ export class MockOperator implements OperatorLike {
       this.rom = buildMockRom(preset, this.cart.romSize);
       this.save = new Uint8Array(this.cart.saveSize);
       for (let i = 0; i < this.save.length; i++) this.save[i] = (i * 7 + 3) & 0xff;
+    } else if (preset === 'flashcart-rewritable') {
+      const base = makeCartridge(Platform.GB, 'CLEAR_C', 2 * 1024 * 1024, 32 * 1024, 0x02, 0x02, 0x01, 0);
+      this.cart = { ...base, typeByte: Platform.GB | 0x01, flashcart: true, checksumValid: false };
+      this.rom = buildMockRom(preset, this.cart.romSize);
+      this.save = new Uint8Array(this.cart.saveSize);
+      for (let i = 0; i < this.save.length; i++) this.save[i] = (i * 11 + 9) & 0xff;
     } else if (preset === 'pocket-camera') {
       this.cart = makeCartridge(Platform.GB, 'GBCAMER', 1 * 1024 * 1024, 128 * 1024, 0x02, 0x02, 0x01, 0);
       this.rom = buildMockRom(preset, this.cart.romSize);

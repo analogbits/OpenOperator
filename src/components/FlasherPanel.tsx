@@ -10,7 +10,9 @@ import {
 } from 'lucide-react';
 import { crc32 } from '../lib/operator/protocol';
 import { formatBytes, formatCrc32, getDesktopBridge } from '../lib/operator';
+import type { ParsedCartridgeInfo } from '../lib/operator';
 import { verifyHeaderComplementChecksum } from '../lib/operator/diagnostics';
+import { CartridgeStatusPill } from './CartridgeStatusPill';
 
 interface RomAnalysis {
   fileName: string;
@@ -127,11 +129,12 @@ function analyzeRomFile(fileName: string, bytes: Uint8Array): RomAnalysis {
 }
 
 interface FlasherPanelProps {
+  info?: ParsedCartridgeInfo | null;
   busy: boolean;
   onLog: (level: 'info' | 'warn' | 'error' | 'success', message: string, detail?: string) => void;
 }
 
-export function FlasherPanel({ busy, onLog }: FlasherPanelProps) {
+export function FlasherPanel({ info = null, busy, onLog }: FlasherPanelProps) {
   const desktopBridge = getDesktopBridge();
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -234,6 +237,7 @@ export function FlasherPanel({ busy, onLog }: FlasherPanelProps) {
             <span className={`badge ${flashgbxAvailable ? 'ok' : ''}`}>
               {flashgbxAvailable ? `FlashGBX ${flashgbxVersion ?? ''}` : 'FlashGBX Not Installed'}
             </span>
+            {info && <CartridgeStatusPill info={info} compact />}
           </div>
           <div className="row">
             <button onClick={() => void refreshStatus()} disabled={checking || flashing}>
