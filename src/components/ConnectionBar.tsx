@@ -1,4 +1,4 @@
-import { Cpu, ExternalLink, FolderOpen, PlugZap, ShieldCheck, Unplug, Usb } from 'lucide-react';
+import { ExternalLink, FolderOpen, PlugZap, ShieldCheck, Unplug, Usb } from 'lucide-react';
 import type {
   CapabilitySummary,
   CartridgeHardwareMode,
@@ -6,6 +6,7 @@ import type {
   ParsedCartridgeInfo,
 } from '../lib/operator';
 import { CartridgeStatusPill } from './CartridgeStatusPill';
+import { OpenOperatorLogo } from './OpenOperatorLogo';
 
 interface ConnectionBarProps {
   isDesktop: boolean;
@@ -50,20 +51,7 @@ export function ConnectionBar({
     <header className="card">
       <div className="card-header" style={{ marginBottom: connected ? '0.85rem' : 0 }}>
         <div className="row" style={{ gap: '0.75rem' }}>
-          <div
-            style={{
-              width: 38,
-              height: 38,
-              borderRadius: 10,
-              background: 'var(--accent-dim)',
-              border: '1px solid rgba(52,211,153,0.4)',
-              display: 'grid',
-              placeItems: 'center',
-              color: 'var(--accent)',
-            }}
-          >
-            <Cpu size={20} />
-          </div>
+          <OpenOperatorLogo size={42} />
           <div>
             <h1 style={{ margin: 0, fontSize: '1.15rem', letterSpacing: '-0.01em' }}>
               OpenOperator{' '}

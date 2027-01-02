@@ -1,9 +1,82 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <rect width="64" height="64" rx="14" fill="#0b0e12"/>
-  <rect x="4" y="4" width="56" height="56" rx="11" fill="#111827" stroke="#34d399" stroke-width="2.5" stroke-opacity="0.55"/>
-  <rect x="16" y="14" width="32" height="22" rx="4" fill="#064e3b" stroke="#34d399" stroke-width="2"/>
-  <rect x="20" y="18" width="24" height="14" rx="2" fill="#34d399" fill-opacity="0.28"/>
-  <path d="M22 44h6M25 41v6" stroke="#e5e7eb" stroke-width="3" stroke-linecap="round"/>
-  <circle cx="40" cy="46" r="2.6" fill="#34d399"/>
-  <circle cx="46" cy="42" r="2.6" fill="#34d399"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="oo-bg" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#13222d" />
+      <stop offset="55%" stop-color="#0b131b" />
+      <stop offset="100%" stop-color="#070c12" />
+    </linearGradient>
+    <linearGradient id="oo-border" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.72" />
+      <stop offset="50%" stop-color="#10b981" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0.52" />
+    </linearGradient>
+    <linearGradient id="oo-cart" x1="34" y1="18" x2="94" y2="86" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#334155" />
+      <stop offset="100%" stop-color="#1e293b" />
+    </linearGradient>
+    <linearGradient id="oo-label" x1="42" y1="36" x2="86" y2="70" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399" />
+      <stop offset="100%" stop-color="#059669" />
+    </linearGradient>
+    <linearGradient id="oo-dock" x1="20" y1="78" x2="108" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e2e8f0" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#0f172a" stop-opacity="0.96" />
+    </linearGradient>
+    <linearGradient id="oo-slot-glow" x1="32" y1="78" x2="96" y2="78" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0" />
+      <stop offset="50%" stop-color="#34d399" stop-opacity="0.95" />
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+
+  <!-- App badge background -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#oo-bg)" />
+  <rect x="5" y="5" width="118" height="118" rx="27" stroke="url(#oo-border)" stroke-width="2" />
+
+  <!-- Subtle radial emerald halo behind cartridge -->
+  <circle cx="64" cy="54" r="34" fill="#10b981" fill-opacity="0.12" />
+
+  <!-- Game Boy Cartridge (classic top-right notched silhouette) -->
+  <path
+    d="M35 24C35 20.686 37.686 18 41 18H80.5L93 30.5V82H35V24Z"
+    fill="url(#oo-cart)"
+    stroke="#94a3b8"
+    stroke-opacity="0.55"
+    stroke-width="2"
+    stroke-linejoin="round"
+  />
+  <!-- Classic top grip lines -->
+  <line x1="41" y1="24" x2="77" y2="24" stroke="#94a3b8" stroke-opacity="0.35" stroke-width="2" stroke-linecap="round" />
+  <line x1="41" y1="29" x2="82" y2="29" stroke="#94a3b8" stroke-opacity="0.28" stroke-width="2" stroke-linecap="round" />
+
+  <!-- Cartridge Label Window -->
+  <rect x="42" y="36" width="44" height="32" rx="4" fill="url(#oo-label)" />
+  <rect x="42" y="36" width="44" height="32" rx="4" stroke="#d1fae5" stroke-opacity="0.45" stroke-width="1.2" />
+
+  <!-- Clean Play + Sync Chevron inside Label -->
+  <path d="M58 44.5L72.5 52L58 59.5V44.5Z" fill="#042f2e" fill-opacity="0.9" />
+  <path d="M47.5 62.5H80.5" stroke="#042f2e" stroke-opacity="0.32" stroke-width="2" stroke-linecap="round" />
+
+  <!-- Gold Contact Pins peeking into the reader slot -->
+  <g fill="#f5b81d" fill-opacity="0.9">
+    <rect x="42" y="72.5" width="4" height="6" rx="1" />
+    <rect x="49" y="72.5" width="4" height="6" rx="1" />
+    <rect x="56" y="72.5" width="4" height="6" rx="1" />
+    <rect x="63" y="72.5" width="4" height="6" rx="1" />
+    <rect x="70" y="72.5" width="4" height="6" rx="1" />
+    <rect x="77" y="72.5" width="4" height="6" rx="1" />
+  </g>
+
+  <!-- Operator Reader Dock Base -->
+  <rect x="20" y="78" width="88" height="30" rx="11" fill="#0f172a" stroke="#64748b" stroke-opacity="0.55" stroke-width="2" />
+  <rect x="22" y="80" width="84" height="12" rx="9" fill="url(#oo-dock)" />
+
+  <!-- Glowing Cartridge Slot Seam -->
+  <rect x="30" y="78" width="68" height="3" rx="1.5" fill="url(#oo-slot-glow)" />
+
+  <!-- Signature Operator Front LED Bar & USB Detail -->
+  <rect x="46" y="93" width="36" height="4.5" rx="2.25" fill="#34d399" />
+  <rect x="44" y="91.5" width="40" height="7.5" rx="3.75" fill="#34d399" fill-opacity="0.22" />
+  <circle cx="31" cy="95.25" r="2.2" fill="#94a3b8" fill-opacity="0.6" />
+  <circle cx="97" cy="95.25" r="2.2" fill="#94a3b8" fill-opacity="0.6" />
 </svg>
