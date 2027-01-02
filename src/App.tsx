@@ -2048,8 +2048,13 @@ export default function App() {
           onSyncTarget={
             desktopBridge?.runSaveSync
               ? async (target, direction, alsoWriteToCart) => {
-                  const verb = direction === 'push' ? 'to' : 'from';
-                  const dest = target === 'icloud' ? 'iCloud / RetroArch' : 'Analogue Pocket SD';
+                  const verb = direction === 'push' ? 'to' : direction === 'pull' ? 'from' : 'across';
+                  const dest =
+                    target === 'all'
+                      ? 'all targets (OpenOperator / iCloud / Mac / iPhone / Pocket SD)'
+                      : target === 'icloud'
+                        ? 'iCloud / RetroArch'
+                        : 'Analogue Pocket SD';
 
                   // On push, if a cartridge with a save is connected, dump the live cartridge save
                   // into the vault first so Sync to iCloud / Sync to Pocket SD really pushes the cart!

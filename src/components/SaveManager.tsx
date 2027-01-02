@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Cloud, Download, HardDrive, History, ShieldAlert, Upload } from 'lucide-react';
+import { Cloud, Download, HardDrive, History, RefreshCw, ShieldAlert, Upload } from 'lucide-react';
 import { formatBytes, triggerBrowserDownload } from '../lib/operator';
 import type { ParsedCartridgeInfo, SaveBackupRecord } from '../lib/operator';
 
@@ -9,8 +9,8 @@ interface SaveManagerProps {
   busy: boolean;
   onRestoreBytes: (bytes: Uint8Array, sourceLabel: string) => void;
   onSyncTarget?: (
-    target: 'icloud' | 'pocket',
-    direction: 'push' | 'pull',
+    target: 'all' | 'icloud' | 'pocket',
+    direction: 'both' | 'push' | 'pull',
     alsoWriteToCart?: boolean
   ) => Promise<{ ok: boolean; summary: string } | null>;
 }
@@ -23,7 +23,10 @@ export function SaveManager({ info, backups, busy, onRestoreBytes, onSyncTarget 
   const [syncing, setSyncing] = useState<string | null>(null);
   const [alsoWriteToCart, setAlsoWriteToCart] = useState(false);
 
-  const handleSync = async (target: 'icloud' | 'pocket', direction: 'push' | 'pull') => {
+  const handleSync = async (
+    target: 'all' | 'icloud' | 'pocket',
+    direction: 'both' | 'push' | 'pull'
+  ) => {
     if (!onSyncTarget) return;
     setSyncing(`${target}:${direction}`);
     setSyncMsg(null);
@@ -89,6 +92,15 @@ export function SaveManager({ info, backups, busy, onRestoreBytes, onSyncTarget 
 
       {onSyncTarget && (
         <div className="row" style={{ flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.85rem' }}>
+          <button
+            className="primary"
+            onClick={() => void handleSync('all', 'both')}
+            disabled={busy || syncing !== null}
+            title="Smart bidirectional sync across OpenOperator, iCloud Drive (manifest.server), Mac RetroArch, connected iPhone USB-C, and Analogue Pocket SD — validates checksums and keeps the longest Pokémon Gen 2 play time"
+          >
+            <RefreshCw size={14} />
+            {syncing === 'all:both' ? 'Syncing Saves…' : 'Sync Saves'}
+          </button>
           <button
             onClick={() => void handleSync('icloud', 'push')}
             disabled={busy || syncing !== null}
